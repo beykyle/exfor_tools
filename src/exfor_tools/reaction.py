@@ -108,6 +108,23 @@ class Reaction:
         )
 
 
+#: EXFOR's codes for the light projectiles; anything heavier is written Z-SYM-A (e.g. 9-F-17)
+_LIGHT_PROJECTILES = {(1, 0): "N", (1, 1): "P", (2, 1): "D", (3, 1): "T", (3, 2): "HE3", (4, 2): "A"}
+
+
+def get_exfor_projectile_symbol(A, Z):
+    """The projectile as EXFOR's index writes it: ``N``, ``P``, ``D``, ``T``, ``HE3``, ``A``, or ``Z-SYM-A`` for a
+    heavy ion (inverse kinematics, e.g. ``9-F-17`` in ``1-H-1(9-F-17,NON)``)."""
+    if (A, Z) in _LIGHT_PROJECTILES:
+        return _LIGHT_PROJECTILES[(A, Z)]
+    return f"{Z}-{periodictable.elements[Z].symbol.upper()}-{A}"
+
+
+def get_exfor_target_symbol(A, Z):
+    """The target as EXFOR's index writes it: always ``SYM-A`` (``H-1`` for a proton target, ``C-0`` natural)."""
+    return f"{periodictable.elements[Z].symbol}-{A}"
+
+
 def get_exfor_reaction_query(reaction: Reaction):
     """
     Constructs an EXFOR reaction query string based on the given reaction.
@@ -123,7 +140,7 @@ def get_exfor_reaction_query(reaction: Reaction):
         ValueError: If neither process nor product can be determined from the
             reaction.
     """
-    projectile = get_exfor_particle_symbol(*reaction.projectile)
+    projectile = get_exfor_projectile_symbol(*reaction.projectile)
     if reaction.process is not None:
         prod = reaction.process.upper()
     elif reaction.product is not None:
@@ -150,8 +167,8 @@ def query_for_reaction(reaction: Reaction, quantity: str):
     exfor_quantity = quantity_matches[quantity][0][0]
     entries = __EXFOR_DB__.query(
         quantity=exfor_quantity,
-        target=get_exfor_particle_symbol(*reaction.target),
-        projectile=get_exfor_particle_symbol(*reaction.projectile),
+        target=get_exfor_target_symbol(*reaction.target),
+        projectile=get_exfor_projectile_symbol(*reaction.projectile),
         reaction=get_exfor_reaction_query(reaction),
     ).keys()
     return entries
@@ -181,8 +198,34 @@ def specifies_excitation(subentry) -> bool:
     )
 
 
+def candidate_reactions(subentry) -> list:
+    """The single reactions a data set may be matched by.
+
+    A plain reaction is itself. A *coupled* combination, ``((R1)=(R2))``, codes one data set two equivalent ways --
+    e.g. ``((1-H-1(9-F-17,NON),SIG)=(9-F-17(P,NON),SIG))``, inverse and forward kinematics of one measurement -- so
+    each of its members is a candidate. Other combinations (ratios, sums, products) are not one reaction and give none.
+    """
+    from x4i3.exfor_reactions import X4Reaction
+
+    r = subentry.reaction[0]
+    if isinstance(r, X4Reaction):
+        return [r]
+    members = getattr(r, "reaction_list", None) or []
+    if members and ")=(" in str(r).replace(" ", "") and all(isinstance(m, X4Reaction) for m in members):
+        return list(members)
+    return []
+
+
+def matching_reaction(reaction: Reaction, subentry, vocal=False):
+    """The member of ``candidate_reactions(subentry)`` that matches ``reaction``, or None."""
+    for r in candidate_reactions(subentry):
+        if _is_match_one(reaction, r, subentry):
+            return r
+    return None
+
+
 def is_match(reaction: Reaction, subentry, vocal=False):
-    """Checks if the reaction matches a given subentry.
+    """Checks if the reaction matches a given subentry (any member of a coupled reaction).
 
     Args:
         subentry: The subentry to match against.
@@ -191,10 +234,18 @@ def is_match(reaction: Reaction, subentry, vocal=False):
     Returns:
         bool: True if the reaction matches the subentry, False otherwise.
     """
-    target = (subentry.reaction[0].targ.getA(), subentry.reaction[0].targ.getZ())
+    return matching_reaction(reaction, subentry, vocal) is not None
+
+
+def _is_match_one(reaction: Reaction, x4_reaction, subentry):
+    # A chemical compound (e.g. 14-SI-OXI, SiO2) parses with the element's Z and the natural-target sentinel; it is
+    # not the element and must not match a query for it.
+    if type(x4_reaction.targ).__name__ == "X4ChemicalCompound":
+        return False
+    target = (x4_reaction.targ.getA(), x4_reaction.targ.getZ())
     projectile = (
-        subentry.reaction[0].proj.getA(),
-        subentry.reaction[0].proj.getZ(),
+        x4_reaction.proj.getA(),
+        x4_reaction.proj.getZ(),
     )
 
     # EXFOR Nat targets can show up as -3000 for some reason, so we need to check for that
@@ -204,7 +255,7 @@ def is_match(reaction: Reaction, subentry, vocal=False):
     if target != reaction.target or projectile != reaction.projectile:
         return False
 
-    product = subentry.reaction[0].products[0]
+    product = x4_reaction.products[0]
 
     if isinstance(product, str):
         if reaction.process is None:
@@ -232,12 +283,12 @@ def is_match(reaction: Reaction, subentry, vocal=False):
         if product != reaction.product:
             return False
 
-    if subentry.reaction[0].residual is None:
+    if x4_reaction.residual is None:
         return reaction.residual is None
     else:
         residual = (
-            subentry.reaction[0].residual.getA(),
-            subentry.reaction[0].residual.getZ(),
+            x4_reaction.residual.getA(),
+            x4_reaction.residual.getZ(),
         )
         # the residual of a natural target carries the same -3000 sentinel as the
         # target, and must be normalized the same way, or no elastic scattering data

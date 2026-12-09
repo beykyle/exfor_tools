@@ -324,7 +324,37 @@ def parse_angle(data_set):
     return angle, angle_err, units
 
 
+#: incident energies per nucleon (inverse kinematics), to MeV per nucleon; x4i3's energy units do not include them
+PER_NUCLEON_ENERGY_UNITS = {"KEV/A": 1e-3, "MEV/A": 1.0, "GEV/A": 1e3, "MEV/U": 1.0, "GEV/U": 1e3}
+_INC_ENERGY_LABELS = ["EN" + s for s in variableSuffix]
+
+
+def _parse_inc_energy_per_nucleon(data_set):
+    """(Einc, Einc_err, "MEV/A") for a data set whose incident energy is per nucleon, else None."""
+    labels = list(data_set.labels)
+    units = [str(u).upper() for u in data_set.units]
+    idx = [i for i, (lab, u) in enumerate(zip(labels, units))
+           if lab in _INC_ENERGY_LABELS and u in PER_NUCLEON_ENERGY_UNITS]
+    if not idx:
+        return None
+    i = idx[0]
+    scale = PER_NUCLEON_ENERGY_UNITS[units[i]]
+    e = np.array([np.nan if r[i] is None else r[i] * scale for r in data_set.data], dtype=np.float64)
+    err = np.full_like(e, np.nan)
+    j = next((k for k, lab in enumerate(labels) if lab == labels[i].replace("EN", "EN-ERR", 1) or lab == "EN-ERR"),
+             None)
+    if j is not None and units[j] in PER_NUCLEON_ENERGY_UNITS:
+        s2 = PER_NUCLEON_ENERGY_UNITS[units[j]]
+        err = np.array([np.nan if r[j] is None else r[j] * s2 for r in data_set.data], dtype=np.float64)
+    return e, err, "MEV/A"
+
+
 def parse_inc_energy(data_set):
+    """(Einc, Einc_err, units) of a data set. Per-nucleon energies (MEV/A, inverse kinematics) are returned in MeV
+    per nucleon with units "MEV/A"; converting them to an equivalent proton energy is the caller's choice."""
+    per_nucleon = _parse_inc_energy_per_nucleon(data_set)
+    if per_nucleon is not None:
+        return per_nucleon
     Einc_lab = reduce(
         condenseColumn, [c.getValue(data_set) for c in incidentEnergyParserList]
     )
