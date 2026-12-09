@@ -183,7 +183,9 @@ class ExforEntry:
             candidates = rxn.candidate_reactions(data_set)
             if not candidates:
                 continue
-            x4_reaction = rxn.matching_reaction(self.reaction, data_set) or candidates[0]
+            x4_reaction = (
+                rxn.matching_reaction(self.reaction, data_set) or candidates[0]
+            )
 
             quantity = list(x4_reaction.quantity)
 

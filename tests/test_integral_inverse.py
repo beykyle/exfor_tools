@@ -56,10 +56,13 @@ def test_inverse_kinematics_query_and_parse():
     np.testing.assert_allclose(m.y, [0.754])  # 754 mb
 
 
-@pytest.mark.parametrize("reaction", [
-    Reaction(target=(1, 1), projectile=(17, 9), process="NON"),   # inverse coding
-    Reaction(target=(17, 9), projectile=(1, 1), process="NON"),   # forward coding
-])
+@pytest.mark.parametrize(
+    "reaction",
+    [
+        Reaction(target=(1, 1), projectile=(17, 9), process="NON"),  # inverse coding
+        Reaction(target=(17, 9), projectile=(1, 1), process="NON"),  # forward coding
+    ],
+)
 def test_coupled_reaction_matches_either_coding(reaction):
     ds = _data_set("E2794", "E2794002")
     assert len(candidate_reactions(ds)) == 2
@@ -74,7 +77,11 @@ def test_coupled_reaction_matches_either_coding(reaction):
 
 def test_total_beam_energy_is_left_to_the_caller():
     _require("O1011")
-    entry = ExforEntry("O1011", Reaction(target=(1, 1), projectile=(27, 11), process="NON"), quantity="XS")
+    entry = ExforEntry(
+        "O1011",
+        Reaction(target=(1, 1), projectile=(27, 11), process="NON"),
+        quantity="XS",
+    )
     (m,) = [m for m in entry.measurements if m.subentry == "O1011020"]
     assert m.x_units.upper() == "MEV"
     np.testing.assert_allclose(m.x, [1125.9])  # 41.7 MeV/u x 27

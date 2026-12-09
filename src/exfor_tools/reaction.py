@@ -109,7 +109,14 @@ class Reaction:
 
 
 #: EXFOR's codes for the light projectiles; anything heavier is written Z-SYM-A (e.g. 9-F-17)
-_LIGHT_PROJECTILES = {(1, 0): "N", (1, 1): "P", (2, 1): "D", (3, 1): "T", (3, 2): "HE3", (4, 2): "A"}
+_LIGHT_PROJECTILES = {
+    (1, 0): "N",
+    (1, 1): "P",
+    (2, 1): "D",
+    (3, 1): "T",
+    (3, 2): "HE3",
+    (4, 2): "A",
+}
 
 
 def get_exfor_projectile_symbol(A, Z):
@@ -211,7 +218,11 @@ def candidate_reactions(subentry) -> list:
     if isinstance(r, X4Reaction):
         return [r]
     members = getattr(r, "reaction_list", None) or []
-    if members and ")=(" in str(r).replace(" ", "") and all(isinstance(m, X4Reaction) for m in members):
+    if (
+        members
+        and ")=(" in str(r).replace(" ", "")
+        and all(isinstance(m, X4Reaction) for m in members)
+    ):
         return list(members)
     return []
 
