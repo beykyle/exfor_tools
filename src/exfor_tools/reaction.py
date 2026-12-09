@@ -120,8 +120,9 @@ _LIGHT_PROJECTILES = {
 
 
 def get_exfor_projectile_symbol(A, Z):
-    """The projectile as EXFOR's index writes it: ``N``, ``P``, ``D``, ``T``, ``HE3``, ``A``, or ``Z-SYM-A`` for a
-    heavy ion (inverse kinematics, e.g. ``9-F-17`` in ``1-H-1(9-F-17,NON)``)."""
+    """The projectile (or outgoing particle) as EXFOR's index writes it: ``N``, ``P``, ``D``, ``T``, ``HE3``, ``A``, or
+    ``Z-SYM-A`` for a heavy ion (inverse kinematics, e.g. ``9-F-17`` in ``1-H-1(9-F-17,NON)``).
+    """
     if (A, Z) in _LIGHT_PROJECTILES:
         return _LIGHT_PROJECTILES[(A, Z)]
     return f"{Z}-{periodictable.elements[Z].symbol.upper()}-{A}"
@@ -151,7 +152,8 @@ def get_exfor_reaction_query(reaction: Reaction):
     if reaction.process is not None:
         prod = reaction.process.upper()
     elif reaction.product is not None:
-        prod = get_exfor_particle_symbol(*reaction.product)
+        # outgoing particles are coded like projectiles (N, P, D, T, HE3, A, Z-SYM-A)
+        prod = get_exfor_projectile_symbol(*reaction.product)
     else:
         raise ValueError("Could not figure out process or product from reaction")
 
@@ -218,9 +220,13 @@ def candidate_reactions(subentry) -> list:
     if isinstance(r, X4Reaction):
         return [r]
     members = getattr(r, "reaction_list", None) or []
+    # coupled only if the combination's operators are just "=" and parentheses: a mixed expression such as
+    # ((R)=((R1)+(R2))) or ((R1/R2))=(R3) relates a sum or a ratio, and none of its members is the data set
+    operators = {x for x in getattr(r, "data", []) if isinstance(x, str)}
     if (
         members
-        and ")=(" in str(r).replace(" ", "")
+        and "=" in operators
+        and operators <= {"(", ")", "="}
         and all(isinstance(m, X4Reaction) for m in members)
     ):
         return list(members)
@@ -321,7 +327,8 @@ def _is_match_one(reaction: Reaction, x4_reaction, subentry):
 
 def get_exfor_particle_symbol(A, Z):
     """
-    Returns the EXFOR particle symbol for a given nucleus.
+    Returns the particle symbol used in reaction labels (He-3, not EXFOR's HE3; heavy nuclei SYM-A). Queries use
+    get_exfor_projectile_symbol / get_exfor_target_symbol, which follow the EXFOR index.
 
     Params:
         A: Mass number.

@@ -110,7 +110,9 @@ class ExforEntry:
         parsing_kwargs={},
         filter_kwargs={},
     ):
-        r""" """
+        r"""Einc_range is applied to the incident energy as parse_inc_energy returns it: MeV for ordinary kinematics,
+        MeV per nucleon for inverse kinematics (projectile heavier than the target; x_units/Einc_units "MEV/A").
+        """
         self.vocal = vocal
         self.entry = entry
         self.reaction = reaction

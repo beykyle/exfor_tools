@@ -4,7 +4,9 @@ targets.
 - E2174 (K. Tanaka et al., PRL 104, 062701 (2010)): 1-H-1(6-C-19,NON),SIG at 40 MeV/u, energy in MEV/A.
 - E2794 (Moriguchi et al., PRC 110, 014607 (2024)): 17F + p sigma_R, coded as a coupled reaction
   ((1-H-1(9-F-17,NON),SIG)=(9-F-17(P,NON),SIG)), energies in MEV/A, ERR-S and ERR-SYS in MB.
-- O1011 (de Vismes et al., NPA 706, 295 (2002)): 1-H-1(11-NA-27,NON),SIG, EN the total beam energy in MEV.
+- O1011 (de Vismes et al., NPA 706, 295 (2002)): 1-H-1(11-NA-27,NON),SIG, EN the total beam energy in MEV, returned
+  per nucleon (41.7 MEV/A).
+- 22281016, C2768002: combinations relating sums, not coupled codings of one data set; no member may match.
 - 10377008: 14-SI-OXI(N,TOT),SIG, a SiO2 sample, must not match natural Si; 13569009 (Finlay, natSi) must.
 """
 
@@ -13,10 +15,12 @@ import pytest
 
 from exfor_tools import ExforEntry
 from exfor_tools.db import __EXFOR_DB__
+from exfor_tools.parsing import parse_inc_energy
 from exfor_tools.reaction import (
     Reaction,
     candidate_reactions,
     get_exfor_projectile_symbol,
+    get_exfor_reaction_query,
     get_exfor_target_symbol,
     is_match,
     query_for_reaction,
@@ -75,16 +79,132 @@ def test_coupled_reaction_matches_either_coding(reaction):
     np.testing.assert_allclose(m.y[:2], [0.3583, 0.3194])
 
 
-def test_total_beam_energy_is_left_to_the_caller():
+def test_total_beam_energy_is_returned_per_nucleon():
     _require("O1011")
-    entry = ExforEntry(
-        "O1011",
-        Reaction(target=(1, 1), projectile=(27, 11), process="NON"),
-        quantity="XS",
-    )
+    reaction = Reaction(target=(1, 1), projectile=(27, 11), process="NON")
+    entry = ExforEntry("O1011", reaction, quantity="XS")
     (m,) = [m for m in entry.measurements if m.subentry == "O1011020"]
-    assert m.x_units.upper() == "MEV"
-    np.testing.assert_allclose(m.x, [1125.9])  # 41.7 MeV/u x 27
+    assert m.x_units == "MEV/A"
+    np.testing.assert_allclose(
+        m.x, [1125.9 / 27], rtol=1e-12
+    )  # EN = 1125.9 MeV total, 41.7 MeV/u
+    # Einc_range is a per-nucleon window in inverse kinematics
+    windowed = ExforEntry("O1011", reaction, quantity="XS", Einc_range=(40.0, 45.0))
+    assert "O1011020" in {m.subentry for m in windowed.measurements}
+
+
+@pytest.mark.parametrize(
+    "entry,subentry",
+    [
+        (
+            "22281",
+            "22281016",
+        ),  # (87Sr(n,X)86mRb)=((n,n+p)+(n,d)): a sum, not the (n,d) cross section
+        ("C2768", "C2768002"),  # ((R1)+(R2))=((R3)+(R4)): sums on both sides
+    ],
+)
+def test_mixed_combinations_are_not_coupled(entry, subentry):
+    ds = _data_set(entry, subentry)
+    assert candidate_reactions(ds) == []
+
+
+def test_mixed_sum_does_not_match_a_member():
+    ds = _data_set("22281", "22281016")
+    assert not is_match(
+        Reaction(target=(87, 38), projectile=(1, 0), product=(2, 1), residual=(86, 37)),
+        ds,
+    )
+    ds = _data_set("C2768", "C2768002")
+    assert not is_match(
+        Reaction(
+            target=(100, 42), projectile=(4, 2), product=(1, 0), residual=(103, 44)
+        ),
+        ds,
+    )
+
+
+def test_products_use_the_exfor_index_symbols():
+    assert (
+        get_exfor_reaction_query(
+            Reaction(target=(208, 82), projectile=(1, 1), product=(3, 2))
+        )
+        == "P,HE3"
+    )
+    assert (
+        get_exfor_reaction_query(
+            Reaction(target=(208, 82), projectile=(1, 1), product=(1, 0))
+        )
+        == "P,N"
+    )
+
+
+class _Particle:
+    def __init__(self, A, Z):
+        self.A, self.Z = A, Z
+
+    def getA(self):
+        return self.A
+
+    def getZ(self):
+        return self.Z
+
+
+class _X4Reaction:
+    def __init__(self, targ, proj):
+        self.targ, self.proj = _Particle(*targ), _Particle(*proj)
+
+
+class _DataSet:
+    """Just enough of an x4i3 data set for the incident-energy parser."""
+
+    def __init__(self, labels, units, rows, targ=(1, 1), proj=(27, 11)):
+        self.labels, self.units, self.data = labels, units, rows
+        self.reaction = [_X4Reaction(targ, proj)]
+
+    def numcols(self):
+        return len(self.labels)
+
+    def numrows(self):
+        return len(self.data)
+
+
+def test_per_nucleon_energy_bounds_and_errors():
+    # EN-MIN/EN-MAX: midpoint and half-width
+    e, err, u = parse_inc_energy(
+        _DataSet(
+            ["EN-MIN", "EN-MAX", "DATA"], ["MEV/A", "MEV/A", "MB"], [[40.0, 44.0, 1.0]]
+        )
+    )
+    assert u == "MEV/A"
+    np.testing.assert_allclose(e, [42.0])
+    np.testing.assert_allclose(err, [2.0])
+    # PER-CENT error
+    e, err, u = parse_inc_energy(
+        _DataSet(
+            ["EN", "EN-ERR", "DATA"], ["MEV/A", "PER-CENT", "MB"], [[50.0, 2.0, 1.0]]
+        )
+    )
+    np.testing.assert_allclose(err, [1.0])
+    # full-width resolution in total MeV: halved and divided by the projectile's mass number
+    e, err, u = parse_inc_energy(
+        _DataSet(["EN", "EN-RSL", "DATA"], ["MEV/A", "MEV", "MB"], [[50.0, 5.4, 1.0]])
+    )
+    np.testing.assert_allclose(err, [2.7 / 27])
+    # EN preferred over EN-APRX; two other candidates is an error
+    e, _, _ = parse_inc_energy(
+        _DataSet(
+            ["EN-APRX", "EN", "DATA"], ["MEV/A", "MEV/A", "MB"], [[49.0, 50.0, 1.0]]
+        )
+    )
+    np.testing.assert_allclose(e, [50.0])
+    with pytest.raises(ValueError):
+        parse_inc_energy(
+            _DataSet(
+                ["EN-APRX", "EN-MEAN", "DATA"],
+                ["MEV/A", "MEV/A", "MB"],
+                [[49.0, 50.0, 1.0]],
+            )
+        )
 
 
 def test_compound_target_does_not_match_the_element():
