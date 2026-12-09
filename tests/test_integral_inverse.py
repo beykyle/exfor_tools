@@ -211,3 +211,28 @@ def test_compound_target_does_not_match_the_element():
     natsi = Reaction(target=(0, 14), projectile=(1, 0), process="TOT")
     assert not is_match(natsi, _data_set("10377", "10377008"))
     assert is_match(natsi, _data_set("13569", "13569009"))
+
+
+@pytest.mark.parametrize(
+    "targ,proj,expected_units,expected",
+    [
+        (
+            (16, 8),
+            (28, 14),
+            "MeV",
+            280.0,
+        ),  # heavy ion on a heavier-than-He target: ordinary, unchanged
+        ((0, 3), (7, 3), "MeV", 280.0),  # 7Li on natural Li: not inverse kinematics
+        ((1, 1), (2, 1), "MEV/A", 140.0),  # d on H
+        ((1, 1), (4, 2), "MEV/A", 70.0),  # alpha on H
+        ((0, 1), (4, 2), "MEV/A", 70.0),  # alpha on natural H
+        ((4, 2), (12, 6), "MEV/A", 280.0 / 12),  # 12C on 4He
+    ],
+)
+def test_inverse_kinematics_only_on_h_and_he_targets(
+    targ, proj, expected_units, expected
+):
+    ds = _DataSet(["EN", "DATA"], ["MEV", "MB"], [[280.0, 1.0]], targ=targ, proj=proj)
+    e, _, u = parse_inc_energy(ds)
+    assert u == expected_units
+    np.testing.assert_allclose(e, [expected])

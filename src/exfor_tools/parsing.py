@@ -370,18 +370,41 @@ def _mass_number(particle):
     return float(A)
 
 
+#: inverse kinematics is recognised only on nucleon-like targets: H and He isotopes (or natural H, He)
+INVERSE_KINEMATICS_MAX_TARGET_Z = 2
+
+
 def inverse_kinematics_projectile_A(data_set):
-    """The projectile's mass number if the data set is in inverse kinematics -- the projectile heavier than the
-    target, e.g. 1-H-1(11-NA-27,NON) -- else None. For a coupled combination ((R1)=(R2)) the data set is inverse if
-    any member is coded inverse (the other member is then the forward coding of the same measurement).
+    """The projectile's mass number if the data set is in inverse kinematics, else None.
+
+    Inverse kinematics here means a projectile heavier than a light, nucleon-like target -- target Z <= 2 (H or He,
+    isotopic or natural), e.g. 1-H-1(11-NA-27,NON), or d/alpha on H. Ordinary heavy-ion data on a heavier target
+    (e.g. 28Si on 16O) is not inverse kinematics and keeps its energy as given. For a coupled combination
+    ((R1)=(R2)) the data set is inverse if any member is coded inverse (the other member is then the forward coding
+    of the same measurement).
     """
     for r in _reaction_members(data_set):
         try:
+            Zt = r.targ.getZ()
             Ap, At = _mass_number(r.proj), _mass_number(r.targ)
         except Exception:
             continue
+        if Zt is None or not (0 < Zt <= INVERSE_KINEMATICS_MAX_TARGET_Z):
+            continue
         if Ap is not None and At is not None and Ap > At:
             return int(Ap)
+    return None
+
+
+def _projectile_A(data_set):
+    """The projectile's mass number (first member with one), for converting a total-energy error column."""
+    for r in _reaction_members(data_set):
+        try:
+            A = r.proj.getA()
+        except Exception:
+            continue
+        if A and A > 0:
+            return int(A)
     return None
 
 
@@ -451,9 +474,7 @@ def _parse_inc_energy_per_nucleon(data_set):
             idx = exact
         i = idx[0]
         e = _column(data_set, i, PER_NUCLEON_ENERGY_UNITS[units[i]])
-        err = _per_nucleon_error(
-            data_set, labels, units, e, inverse_kinematics_projectile_A(data_set)
-        )
+        err = _per_nucleon_error(data_set, labels, units, e, _projectile_A(data_set))
         return e, err, "MEV/A"
     if set(bounds) != {"EN-MIN", "EN-MAX"}:
         raise ValueError(
@@ -471,13 +492,14 @@ def _parse_inc_energy_per_nucleon(data_set):
 def parse_inc_energy(data_set):
     """(Einc, Einc_err, units) of a data set, in the laboratory frame.
 
-    Ordinary kinematics: the beam energy in MeV, units "MeV".
+    Ordinary kinematics, including heavy ions on heavier-than-He targets given in MEV: the beam energy in MeV, units
+    "MeV".
 
-    Inverse kinematics (the projectile heavier than the target, e.g. 1-H-1(11-NA-27,NON), or any data set whose energy
-    is given per nucleon): the beam energy *per nucleon*, in MeV per nucleon, units "MEV/A". A per-nucleon column
-    (MEV/A, MEV/U, ...) is converted to MeV per nucleon; a total beam energy (MEV, ...) is divided by the projectile's
-    mass number. This equals the energy of a nucleon incident on the (lighter) heavy-ion target at the same velocity;
-    any further conversion (e.g. to an equivalent proton energy) is the caller's choice. Energy windows (Einc_range)
+    Inverse kinematics (a projectile heavier than an H or He target, see inverse_kinematics_projectile_A, e.g.
+    1-H-1(11-NA-27,NON)), or any data set whose energy is given per nucleon: the beam energy *per nucleon*, in MeV
+    per nucleon, units "MEV/A". A per-nucleon column (MEV/A, MEV/U, ...) is converted to MeV per nucleon; for inverse
+    kinematics a total beam energy (MEV, ...) is divided by the projectile's mass number. Any further conversion
+    (e.g. to an equivalent proton energy on the heavy nucleus) is the caller's choice. Energy windows (Einc_range)
     are applied to this returned value, so for inverse kinematics they are per-nucleon windows.
     """
     per_nucleon = _parse_inc_energy_per_nucleon(data_set)
