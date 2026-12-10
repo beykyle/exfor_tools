@@ -24,8 +24,12 @@ N, P = (1, 0), (1, 1)
 
 def _measurements(entry, subentry, target, projectile, quantity):
     reaction = Reaction(target=target, projectile=projectile, process="EL")
-    e = ExforEntry(entry, reaction, quantity=quantity,
-                   filter_kwargs={"filter_lab_angle": False, "allow_cos": True})
+    e = ExforEntry(
+        entry,
+        reaction,
+        quantity=quantity,
+        filter_kwargs={"filter_lab_angle": False, "allow_cos": True},
+    )
     ms = [m for m in e.measurements if str(m.subentry) == subentry]
     assert ms, (subentry, e.failed_parses)
     return ms
@@ -40,7 +44,9 @@ def _measurements(entry, subentry, target, projectile, quantity):
         ("10263", "10263004", (0, 14), N, "dXS/dA", "CM", "DATA-CM", "LAB-degrees"),
     ],
 )
-def test_value_frame_recorded(entry, subentry, target, projectile, quantity, frame, label, x_units):
+def test_value_frame_recorded(
+    entry, subentry, target, projectile, quantity, frame, label, x_units
+):
     for m in _measurements(entry, subentry, target, projectile, quantity):
         assert (m.y_frame, m.y_label) == (frame, label)
         assert m.x_units == x_units
