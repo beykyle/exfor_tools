@@ -6,6 +6,7 @@ from .parsing import (
     parse_inc_energy,
     parse_ex_energy,
     parse_differential_data,
+    parse_value_frame,
     parse_angular_distribution,
     quantities,
 )
