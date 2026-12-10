@@ -13,6 +13,7 @@ from x4i3.exfor_column_parsing import (
     crossSectionUnits,
     csDataParserList,
     dataTotalErrorKeys,
+    energyUnitConversionFactors,
     energyUnits,
     errorSuffix,
     frameSuffix,
@@ -324,7 +325,186 @@ def parse_angle(data_set):
     return angle, angle_err, units
 
 
+#: incident energies per nucleon (inverse kinematics), to MeV per nucleon; x4i3's energy units do not include them
+PER_NUCLEON_ENERGY_UNITS = {
+    "KEV/A": 1e-3,
+    "MEV/A": 1.0,
+    "GEV/A": 1e3,
+    "MEV/U": 1.0,
+    "GEV/U": 1e3,
+}
+_INC_ENERGY_LABELS = ["EN" + s for s in variableSuffix]
+_INC_ENERGY_ERROR_LABELS = (
+    [("EN" + s, 1.0) for s in errorSuffix]
+    + [("EN" + s, 0.5) for s in resolutionFWSuffix]
+    + [("EN" + s, 1.0) for s in resolutionHWSuffix]
+)
+
+
+def _reaction_members(data_set):
+    """The single X4Reactions of a data set: itself, or the members of a combination (one level deep)."""
+    reactions = getattr(data_set, "reaction", None) or []
+    if not reactions:
+        return []
+    r = reactions[0]
+    members = getattr(r, "reaction_list", None)
+    return [
+        m
+        for m in (members if members else [r])
+        if hasattr(m, "proj") and hasattr(m, "targ")
+    ]
+
+
+def _mass_number(particle):
+    """Mass number of an x4i3 particle/nucleus; a natural target (A = 0 or -3000) gets its element's mean mass."""
+    A = particle.getA()
+    if A is None:
+        return None
+    if A <= 0:
+        Z = particle.getZ()
+        if not Z:
+            return None
+        import periodictable
+
+        return float(periodictable.elements[Z].mass)
+    return float(A)
+
+
+#: inverse kinematics is recognised only on nucleon-like targets: H and He isotopes (or natural H, He)
+INVERSE_KINEMATICS_MAX_TARGET_Z = 2
+
+
+def inverse_kinematics_projectile_A(data_set):
+    """The projectile's mass number if the data set is in inverse kinematics, else None.
+
+    Inverse kinematics here means a projectile heavier than a light, nucleon-like target -- target Z <= 2 (H or He,
+    isotopic or natural), e.g. 1-H-1(11-NA-27,NON), or d/alpha on H. Ordinary heavy-ion data on a heavier target
+    (e.g. 28Si on 16O) is not inverse kinematics and keeps its energy as given. For a coupled combination
+    ((R1)=(R2)) the data set is inverse if any member is coded inverse (the other member is then the forward coding
+    of the same measurement).
+    """
+    for r in _reaction_members(data_set):
+        try:
+            Zt = r.targ.getZ()
+            Ap, At = _mass_number(r.proj), _mass_number(r.targ)
+        except Exception:
+            continue
+        if Zt is None or not (0 < Zt <= INVERSE_KINEMATICS_MAX_TARGET_Z):
+            continue
+        if Ap is not None and At is not None and Ap > At:
+            return int(Ap)
+    return None
+
+
+def _projectile_A(data_set):
+    """The projectile's mass number (first member with one), for converting a total-energy error column."""
+    for r in _reaction_members(data_set):
+        try:
+            A = r.proj.getA()
+        except Exception:
+            continue
+        if A and A > 0:
+            return int(A)
+    return None
+
+
+def _column(data_set, i, scale=1.0):
+    return np.array(
+        [np.nan if r[i] is None else r[i] * scale for r in data_set.data],
+        dtype=np.float64,
+    )
+
+
+def _per_nucleon_error(data_set, labels, units, value, A_proj):
+    """The incident-energy error column(s) for a per-nucleon value, converted to MeV per nucleon: per-nucleon units
+    scale directly, PER-CENT is relative to the value, and a total-energy unit (MEV, KEV, ...) is divided by the
+    projectile's mass number. -RSL/-RES (full width) is halved. NaN if no error column.
+    """
+    for label, width_factor in _INC_ENERGY_ERROR_LABELS:
+        if label not in labels:
+            continue
+        j = labels.index(label)
+        u = units[j]
+        if u in PER_NUCLEON_ENERGY_UNITS:
+            return _column(data_set, j, PER_NUCLEON_ENERGY_UNITS[u] * width_factor)
+        if u == "PER-CENT":
+            return np.abs(value) * _column(data_set, j, width_factor / 100.0)
+        if u in energyUnitConversionFactors:
+            if A_proj is None:
+                raise ValueError(
+                    f"Incident energy per nucleon with error {label} in {u}, but the projectile's mass number is unknown"
+                )
+            return _column(
+                data_set, j, energyUnitConversionFactors[u] * width_factor / A_proj
+            )
+        raise ValueError(f"Cannot parse incident energy error {label} in units of {u}")
+    return np.full_like(value, np.nan)
+
+
+def _parse_inc_energy_per_nucleon(data_set):
+    """(Einc, Einc_err, "MEV/A") for a data set whose incident energy columns are per nucleon (MEV/A, MEV/U, ...),
+    in MeV per nucleon, else None.
+
+    The value is EN (or EN-MEAN, EN-APRX, ...); if several such columns are per nucleon, EN is used and any other
+    ambiguity is an error. With only EN-MIN and EN-MAX, the value is their midpoint and the error their half-width.
+    Errors come from EN-ERR, EN-RSL/EN-RES (halved) or EN-RSL-HW in per-nucleon units, PER-CENT or a total-energy unit
+    (divided by the projectile's mass number)."""
+    labels = list(data_set.labels)
+    units = [str(u).upper() for u in data_set.units]
+    idx = [
+        i
+        for i, (lab, u) in enumerate(zip(labels, units))
+        if lab in _INC_ENERGY_LABELS and u in PER_NUCLEON_ENERGY_UNITS
+    ]
+    bounds = {
+        lab: i
+        for i, (lab, u) in enumerate(zip(labels, units))
+        if lab in ("EN-MIN", "EN-MAX") and u in PER_NUCLEON_ENERGY_UNITS
+    }
+    if not idx and not bounds:
+        return None
+    if idx:
+        if len(idx) > 1:
+            exact = [i for i in idx if labels[i] == "EN"]
+            if len(exact) != 1:
+                raise ValueError(
+                    "Ambiguous per-nucleon incident energy: columns "
+                    + ", ".join(labels[i] for i in idx)
+                )
+            idx = exact
+        i = idx[0]
+        e = _column(data_set, i, PER_NUCLEON_ENERGY_UNITS[units[i]])
+        err = _per_nucleon_error(data_set, labels, units, e, _projectile_A(data_set))
+        return e, err, "MEV/A"
+    if set(bounds) != {"EN-MIN", "EN-MAX"}:
+        raise ValueError(
+            f"Per-nucleon incident energy given only as {', '.join(bounds)}"
+        )
+    lo = _column(
+        data_set, bounds["EN-MIN"], PER_NUCLEON_ENERGY_UNITS[units[bounds["EN-MIN"]]]
+    )
+    hi = _column(
+        data_set, bounds["EN-MAX"], PER_NUCLEON_ENERGY_UNITS[units[bounds["EN-MAX"]]]
+    )
+    return 0.5 * (lo + hi), 0.5 * np.abs(hi - lo), "MEV/A"
+
+
 def parse_inc_energy(data_set):
+    """(Einc, Einc_err, units) of a data set, in the laboratory frame.
+
+    Ordinary kinematics, including heavy ions on heavier-than-He targets given in MEV: the beam energy in MeV, units
+    "MeV".
+
+    Inverse kinematics (a projectile heavier than an H or He target, see inverse_kinematics_projectile_A, e.g.
+    1-H-1(11-NA-27,NON)), or any data set whose energy is given per nucleon: the beam energy *per nucleon*, in MeV
+    per nucleon, units "MEV/A". A per-nucleon column (MEV/A, MEV/U, ...) is converted to MeV per nucleon; for inverse
+    kinematics a total beam energy (MEV, ...) is divided by the projectile's mass number. Any further conversion
+    (e.g. to an equivalent proton energy on the heavy nucleus) is the caller's choice. Energy windows (Einc_range)
+    are applied to this returned value, so for inverse kinematics they are per-nucleon windows.
+    """
+    per_nucleon = _parse_inc_energy_per_nucleon(data_set)
+    if per_nucleon is not None:
+        return per_nucleon
     Einc_lab = reduce(
         condenseColumn, [c.getValue(data_set) for c in incidentEnergyParserList]
     )
@@ -352,6 +532,11 @@ def parse_inc_energy(data_set):
         Einc_lab_err[2:],
         dtype=np.float64,
     )
+
+    A_proj = inverse_kinematics_projectile_A(data_set)
+    if A_proj is not None and Einc_units == "MeV":
+        # total heavy-ion beam energy -> MeV per nucleon, the same convention as data quoted in MEV/A
+        return Einc_lab / A_proj, Einc_lab_err / A_proj, "MEV/A"
 
     return Einc_lab, Einc_lab_err, Einc_units
 

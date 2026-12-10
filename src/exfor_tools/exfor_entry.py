@@ -8,7 +8,6 @@ from x4i3.exfor_column_parsing import (
     resolutionFWSuffix,
     resolutionHWSuffix,
 )
-from x4i3.exfor_reactions import X4Reaction
 
 from . import reaction as rxn
 from .bibtex import bibtex_article_from_x4bibmetadata
@@ -111,7 +110,9 @@ class ExforEntry:
         parsing_kwargs={},
         filter_kwargs={},
     ):
-        r""" """
+        r"""Einc_range is applied to the incident energy as parse_inc_energy returns it: MeV for ordinary kinematics,
+        MeV per nucleon for inverse kinematics (projectile heavier than the target; x_units/Einc_units "MEV/A").
+        """
         self.vocal = vocal
         self.entry = entry
         self.reaction = reaction
@@ -179,11 +180,16 @@ class ExforEntry:
         self.failed_parses_by_subentry = {}
 
         for key, data_set in entry_datasets.items():
-            if not isinstance(data_set.reaction[0], X4Reaction):
-                # TODO handle ReactionCombinations
+            # a plain reaction, or the member of a coupled combination ((R1)=(R2)) that matches this query;
+            # other combinations (ratios, sums) are skipped
+            candidates = rxn.candidate_reactions(data_set)
+            if not candidates:
                 continue
+            x4_reaction = (
+                rxn.matching_reaction(self.reaction, data_set) or candidates[0]
+            )
 
-            quantity = data_set.reaction[0].quantity
+            quantity = list(x4_reaction.quantity)
 
             if quantity[-1] == "EXP":
                 quantity = quantity[:-1]
