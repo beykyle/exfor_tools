@@ -6,6 +6,7 @@ from .parsing import (
     parse_energy_distribution,
     parse_ex_energy,
     parse_inc_energy,
+    parse_value_frame,
     unit_symbols,
 )
 
@@ -584,6 +585,11 @@ class AngularDistribution(Distribution):
         *args,
     ):
         super().__init__(*args, xbounds=(0, 180))
+        #: frame of the values as coded in EXFOR ("LAB" for DATA, "CM" for DATA-CM;
+        #: parsing.parse_value_frame) and the label it was read from; None when the
+        #: measurement was not parsed from EXFOR. x_units gives the angle frame.
+        self.y_frame = None
+        self.y_label = None
         self.Einc = Einc
         self.Einc_err = Einc_err
         self.Einc_units = Einc_units
@@ -679,6 +685,9 @@ class AngularDistribution(Distribution):
             quantity,
             parsing_kwargs,
         )
+        y_frame, y_label = parse_value_frame(data_set)
+        for m in measurements:
+            m.y_frame, m.y_label = y_frame, y_label
         return measurements
 
     @classmethod
