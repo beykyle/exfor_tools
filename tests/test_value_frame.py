@@ -123,5 +123,4 @@ def test_value_frame_two_value_columns_fail_loudly():
         filter_kwargs={"filter_lab_angle": False, "allow_cos": True},
     )
     assert not [m for m in e.measurements if str(m.subentry) == "10807016"]
-    sub, err = e.failed_parses["10807"]
-    assert sub == "10807016" and "found 2" in str(err)
+    assert "found 2" in str(e.failed_parses_by_subentry["10807016"])
