@@ -12,6 +12,8 @@ frame on every measurement (``y_frame``, ``y_label``).
 - O0788014: p + 116Sn elastic as a ratio to Rutherford, ``DATA`` NO-DIM with
   ``ANG-CM`` (coded lab, frame invariant).
 - 10263004: n + natSi elastic, ``DATA-CM`` with lab ``ANG``.
+- 10685003: n + 12C elastic, pointer variants ``DATA-CM 1`` / ``DATA-CM 2`` (two
+  runs in one table): the label is read without the pointer.
 """
 
 import pytest
@@ -71,3 +73,55 @@ def test_parse_value_frame_needs_one_value_column():
 
     with pytest.raises(Exception):
         parse_value_frame(NoData())
+
+
+def test_value_frame_pointer_variant():
+    """10685003: columns ``DATA-CM`` with pointers 1 and 2; the pointer-1 set is CM
+    (label without the pointer) with the pointer-1 values (362.4 mb/sr at 21.6 deg,
+    4.078 MeV), not pointer 2's (368.1)."""
+    ms = _measurements("10685", "10685003", (12, 6), N, "dXS/dA")
+    for m in ms:
+        assert (m.y_frame, m.y_label) == ("CM", "DATA-CM")
+        assert m.x_units == "CM-degrees"
+    (m,) = [m for m in ms if m.Einc == pytest.approx(4.078)]
+    assert m.y[list(m.x).index(21.6)] == pytest.approx(0.3624)
+
+
+class _Table:
+    """A minimal x4i3-like data set: one angle column and one value column."""
+
+    def __init__(self, label, units="MB/SR"):
+        self.labels = ["ANG", label]
+        self.units = ["ADEG", units]
+        self.data = [[10.0, 1.0], [20.0, 0.5]]
+
+    def numrows(self):
+        return len(self.data)
+
+    def numcols(self):
+        return len(self.labels)
+
+
+@pytest.mark.parametrize(
+    "label,frame",
+    [("DATA-APRX", "LAB"), ("DATA-MEAN", "LAB"), ("DATA-CM", "CM"), ("DATA", "LAB")],
+)
+def test_parse_value_frame_variant_labels(label, frame):
+    """The -MEAN / -APRX variants are lab-coded values unless the label ends in -CM."""
+    assert parse_value_frame(_Table(label)) == (frame, label)
+
+
+def test_value_frame_two_value_columns_fail_loudly():
+    """10807016 (n + 150Nd elastic) tabulates DATA and DATA-APRX side by side: the only
+    -APRX elastic DA table in EXFOR 2025. Two value columns are not guessed between;
+    the subentry lands in failed_parses."""
+    reaction = Reaction(target=(150, 60), projectile=N, process="EL")
+    e = ExforEntry(
+        "10807",
+        reaction,
+        quantity="dXS/dA",
+        filter_kwargs={"filter_lab_angle": False, "allow_cos": True},
+    )
+    assert not [m for m in e.measurements if str(m.subentry) == "10807016"]
+    sub, err = e.failed_parses["10807"]
+    assert sub == "10807016" and "found 2" in str(err)
