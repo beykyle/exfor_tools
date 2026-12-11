@@ -6,8 +6,11 @@ cross section in the laboratory frame needs the solid-angle Jacobian, not only a
 angle conversion, to become a CM cross section, so the parser records the value
 frame on every measurement (``y_frame``, ``y_label``).
 
-- 22075177: n + 12C elastic at 14.1 MeV, ``DATA`` in B/SR with lab ``ANG``
-  ("in LAB system").
+- 21153002: n + 12C elastic at 14.6 MeV, ``DATA`` in MB/SR with lab ``ANG``.
+  (This was 22075177 until the X4-2023-12-31 database bundled with x4i3 1.2.6,
+  which leaves entry 22075 out of its index: the index was apparently built with the
+  pre-1.2.6 row slicing, which read the record number after a wrapped row in
+  22075199 into the data ("5.14E-32", BrokenNumberError).)
 - 10391002: n + 90Zr elastic, ``DATA-CM`` in MB/SR with ``ANG-CM``.
 - O0788014: p + 116Sn elastic as a ratio to Rutherford, ``DATA`` NO-DIM with
   ``ANG-CM`` (coded lab, frame invariant).
@@ -40,7 +43,7 @@ def _measurements(entry, subentry, target, projectile, quantity):
 @pytest.mark.parametrize(
     "entry,subentry,target,projectile,quantity,frame,label,x_units",
     [
-        ("22075", "22075177", (12, 6), N, "dXS/dA", "LAB", "DATA", "LAB-degrees"),
+        ("21153", "21153002", (12, 6), N, "dXS/dA", "LAB", "DATA", "LAB-degrees"),
         ("10391", "10391002", (90, 40), N, "dXS/dA", "CM", "DATA-CM", "CM-degrees"),
         ("O0788", "O0788014", (116, 50), P, "dXS/dRuth", "LAB", "DATA", "CM-degrees"),
         ("10263", "10263004", (0, 14), N, "dXS/dA", "CM", "DATA-CM", "LAB-degrees"),
@@ -55,11 +58,11 @@ def test_value_frame_recorded(
 
 
 def test_value_frame_lab_values_unchanged():
-    """Recording the frame does not touch the values (22075177: 0.662 b/sr at 15 deg lab)."""
-    (m,) = _measurements("22075", "22075177", (12, 6), N, "dXS/dA")
+    """Recording the frame does not touch the values (21153002: 465 mb/sr at 16 deg lab)."""
+    (m,) = _measurements("21153", "21153002", (12, 6), N, "dXS/dA")
     assert m.y_units.lower() in ("b/sr", "barns/ster")
-    i = list(m.x).index(15.0)
-    assert m.y[i] == pytest.approx(0.662)
+    i = list(m.x).index(16.0)
+    assert m.y[i] == pytest.approx(0.465)
 
 
 def test_parse_value_frame_needs_one_value_column():
