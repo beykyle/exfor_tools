@@ -62,7 +62,7 @@ pytest --nbval-lax examples/examples_2025_release/
 
 Note that there may be some difference in your installation, e.g. if you're using a different version of the EXFOR database, so the expected results may not be exactly the same as those in the tutorials. 
 
-By default, `x4i3` ships with the `2023-04-29` EXFOR release. There are a set of notebooks with stored outputs valid for that release in `examples/examples_2023_release/`. These are used in the github actions. If you haven't updated to a more recent release but you would like to run the tests, then simply run:
+By default, `x4i3` (>=1.2.6, required here) ships with the `2023-12-31` EXFOR release (x4i3 1.2.4 and earlier shipped `2023-04-29`). There are a set of notebooks with stored outputs valid for the `2023-12-31` release in `examples/examples_2023_release/`. These are used in the github actions. If you haven't updated to a more recent release but you would like to run the tests, then simply run:
 
 
 ```
