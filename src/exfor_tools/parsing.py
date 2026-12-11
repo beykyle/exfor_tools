@@ -188,20 +188,46 @@ def parse_energy_dependent_xs(data_set, data_error_columns=["DATA-ERR"]):
     return xs, xs_err, units
 
 
-def parse_differential_data(
-    data_set,
-    data_error_columns=["DATA-ERR"],
-):
-    r"""
-    Extract differential cross section (potentially as ratio to Rutherford)
-    """
-    data_parser = X4ColumnParser(
+def _differential_data_parser():
+    return X4ColumnParser(
         match_labels=reduce(
             lambda x, y: x + y,
             [[b + s for s in variableSuffix + frameSuffix] for b in baseDataKeys],
         ),
         match_units=angDistUnits + noUnits,
     )
+
+
+def parse_value_frame(data_set):
+    r"""
+    Frame of the value column of a differential data set, from its EXFOR label:
+    ``("CM", label)`` for a label with the ``-CM`` suffix (``DATA-CM``,
+    ``RATIO-CM``), otherwise ``("LAB", label)`` (plain ``DATA``, ``DATA-MEAN``, ...).
+
+    EXFOR codes the frame of the values and of the angles separately (``DATA``
+    vs ``DATA-CM``; ``ANG`` vs ``ANG-CM``). An absolute cross section in the
+    laboratory frame needs the solid-angle Jacobian dOmega_lab/dOmega_cm, not
+    only an angle conversion, to become a CM cross section; ratios to
+    Rutherford and analyzing powers are frame invariant. This only reports the
+    coding; the consumer decides what to do with it.
+    """
+    data_parser = _differential_data_parser()
+    match_idxs = data_parser.allMatches(data_set)
+    if len(match_idxs) != 1:
+        raise ValueError(f"Expected only one DATA column, found {len(match_idxs)}")
+    label = data_parser.getColumn(match_idxs[0], data_set)[0]
+    return ("CM" if label.endswith("-CM") else "LAB"), label
+
+
+def parse_differential_data(
+    data_set,
+    data_error_columns=["DATA-ERR"],
+):
+    r"""
+    Extract differential cross section (potentially as ratio to Rutherford).
+    The frame of the values is given by :func:`parse_value_frame`.
+    """
+    data_parser = _differential_data_parser()
     match_idxs = data_parser.allMatches(data_set)
     if len(match_idxs) != 1:
         raise ValueError(f"Expected only one DATA column, found {len(match_idxs)}")
