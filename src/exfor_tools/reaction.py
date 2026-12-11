@@ -31,7 +31,7 @@ class Reaction:
                 get_latex(*self.residual) if self.residual is not None else ""
             )
             residual_symbol = (
-                get_exfor_particle_symbol(*self.residual)
+                get_exfor_nuclide_symbol(*self.residual)
                 if self.residual is not None
                 else ""
             )
@@ -40,7 +40,7 @@ class Reaction:
                 + f"{self.process.lower()}){residual_latex}"
             )
             self.reaction_string = (
-                f"{get_exfor_particle_symbol(*self.target)}"
+                f"{get_exfor_nuclide_symbol(*self.target)}"
                 f"({get_exfor_particle_symbol(*self.projectile)},{self.process.lower()})"
                 f"{residual_symbol}"
             )
@@ -50,7 +50,7 @@ class Reaction:
                 + f"{get_latex(*self.product)})"
             )
             self.reaction_string = (
-                f"{get_exfor_particle_symbol(*self.target)}"
+                f"{get_exfor_nuclide_symbol(*self.target)}"
                 f"({get_exfor_particle_symbol(*self.projectile)},"
                 f"{get_exfor_particle_symbol(*self.product)})"
             )
@@ -60,24 +60,24 @@ class Reaction:
                 + f"{get_latex(*self.product)}){get_latex(*self.residual)}"
             )
             self.reaction_string = (
-                f"{get_exfor_particle_symbol(*self.target)}"
+                f"{get_exfor_nuclide_symbol(*self.target)}"
                 f"({get_exfor_particle_symbol(*self.projectile)},"
                 f"{get_exfor_particle_symbol(*self.product)})"
-                f"{get_exfor_particle_symbol(*self.residual)}"
+                f"{get_exfor_nuclide_symbol(*self.residual)}"
             )
 
     def __str__(self):
         if self.process is not None:
             return (
-                f"{get_exfor_particle_symbol(*self.target)}"
+                f"{get_exfor_nuclide_symbol(*self.target)}"
                 f"({get_exfor_particle_symbol(*self.projectile)},{self.process})"
-                f"{get_exfor_particle_symbol(*self.residual) if self.residual is not None else ''}"
+                f"{get_exfor_nuclide_symbol(*self.residual) if self.residual is not None else ''}"
             )
         elif self.product is not None:
             return (
-                f"{get_exfor_particle_symbol(*self.target)}"
+                f"{get_exfor_nuclide_symbol(*self.target)}"
                 f"({get_exfor_particle_symbol(*self.projectile)},{get_exfor_particle_symbol(*self.product)})"
-                f"{get_exfor_particle_symbol(*self.residual) if self.residual is not None else ''}"
+                f"{get_exfor_nuclide_symbol(*self.residual) if self.residual is not None else ''}"
             )
         else:
             raise ValueError("Could not figure out process or product from reaction")
@@ -325,10 +325,36 @@ def _is_match_one(reaction: Reaction, x4_reaction, subentry):
         return residual == reaction.residual
 
 
+def get_exfor_nuclide_symbol(A, Z):
+    """
+    Returns the symbol for a nucleus in the target or residual slot of an EXFOR
+    reaction string (SF1 and SF4), as the x4i3 index spells it in its ``target``
+    column: ``Sym-A``, e.g. ``H-1``, ``He-4``, ``Fe-56``, or ``Fe-0`` for a
+    natural target. Light-particle codes are never used here, so a proton target
+    is ``H-1``, not ``P``.
+
+    Params:
+        A: Mass number (0 for a natural target).
+        Z: Atomic number.
+    Returns:
+        EXFOR nuclide symbol.
+    Raises:
+        ValueError: If Z is 0. A neutron is not a target or residual nucleus,
+            and ``N-1`` would be read as nitrogen.
+    """
+    if Z == 0:
+        raise ValueError(
+            f"(A, Z) = ({A}, {Z}) has no EXFOR target or residual symbol: "
+            "a neutron cannot be a target or residual nucleus"
+        )
+    return get_exfor_target_symbol(A, Z)
+
+
 def get_exfor_particle_symbol(A, Z):
     """
     Returns the particle symbol used in reaction labels (He-3, not EXFOR's HE3; heavy nuclei SYM-A). Queries use
-    get_exfor_projectile_symbol / get_exfor_target_symbol, which follow the EXFOR index.
+    get_exfor_projectile_symbol / get_exfor_target_symbol, which follow the EXFOR index. Targets and residuals in
+    labels use get_exfor_nuclide_symbol (a proton target is H-1, not P).
 
     Params:
         A: Mass number.
