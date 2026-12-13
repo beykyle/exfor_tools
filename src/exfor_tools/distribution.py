@@ -5,6 +5,7 @@ from .parsing import (
     parse_angular_distribution,
     parse_energy_distribution,
     parse_ex_energy,
+    parse_beam,
     parse_inc_energy,
     parse_value_frame,
     unit_symbols,
@@ -112,6 +113,9 @@ class Distribution:
         self.systematic_norm_err = systematic_norm_err
         self.systematic_offset_err = systematic_offset_err
         self.other_fields = other_fields
+        #: (A, Z) of the nucleus whose kinetic energy the incident energy is (parsing.parse_beam); None when the
+        #: measurement was not parsed from EXFOR
+        self.beam = None
 
     @classmethod
     def parse_errs_and_init(
@@ -401,20 +405,20 @@ class EnergyDistribution(Distribution):
         )
         Einc_units, Ex_units, xs_units = units
 
-        return [
-            EnergyDistribution.parse_errs_and_init(
-                subentry,
-                quantity,
-                Einc_units,
-                xs_units,
-                Einc_lab,
-                Einc_lab_err,
-                xs,
-                [data_err[i, :] for i in range(data_err.shape[0])],
-                error_columns,
-                **parsing_kwargs,
-            )
-        ]
+        m = EnergyDistribution.parse_errs_and_init(
+            subentry,
+            quantity,
+            Einc_units,
+            xs_units,
+            Einc_lab,
+            Einc_lab_err,
+            xs,
+            [data_err[i, :] for i in range(data_err.shape[0])],
+            error_columns,
+            **parsing_kwargs,
+        )
+        m.beam = parse_beam(data_set)
+        return [m]
 
     @classmethod
     def plot(
@@ -686,8 +690,10 @@ class AngularDistribution(Distribution):
             parsing_kwargs,
         )
         y_frame, y_label = parse_value_frame(data_set)
+        beam = parse_beam(data_set)
         for m in measurements:
             m.y_frame, m.y_label = y_frame, y_label
+            m.beam = beam
         return measurements
 
     @classmethod
