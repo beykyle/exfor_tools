@@ -78,22 +78,18 @@ def filter_subentries_angular(
     return True
 
 
-def extract_err_analysis(common_subent):
-    sections = common_subent.__repr__().split("\n")
-    ea_sections = []
-    start = False
-    for section in sections:
-        if start:
-            if section[0] == " ":
-                start = True
-            else:
-                break
-            ea_sections.append(section)
+def extract_err_analysis(subentry):
+    """The ERR-ANALYS text of a subentry's BIB, as EXFOR writes it (keyword and continuation lines), or "".
 
-        if section.find("ERR-ANAL") >= 0:
-            ea_sections.append(section)
-            start = True
-    return "\n".join(ea_sections)
+    Read from the field itself: x4i3 cannot repr a whole subentry once ``BIB.meta()`` has filled a missing keyword
+    (e.g. TITLE) with None, and searching the repr also caught "ERR-ANALYS" inside other keywords' text.
+    """
+    if subentry is None or "BIB" not in subentry.keys():
+        return ""
+    bib = subentry["BIB"]
+    if dict.get(bib, "ERR-ANALYS") is None:
+        return ""
+    return repr(bib["ERR-ANALYS"]).rstrip("\n")
 
 
 class ExforEntry:
