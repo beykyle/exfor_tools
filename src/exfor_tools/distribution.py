@@ -5,6 +5,7 @@ from .parsing import (
     parse_angular_distribution,
     parse_energy_distribution,
     parse_ex_energy,
+    parse_flag,
     parse_inc_energy,
     parse_value_frame,
     unit_symbols,
@@ -42,6 +43,10 @@ class Distribution:
         systematic_offset_err (float): Systematic offset errors.
         systematic_norm_err (float): Systematic normalization errors.
         other_fields (dict): any other optional fields,
+        flag (np.ndarray or None): the EXFOR FLAG of each point (NaN: none), None if
+            the data set has no FLAG column (parsing.parse_flag).
+        flag_notes (dict): the meaning of each flag value, from the BIB keyword FLAG
+            (exfor_entry.extract_flag_notes).
     """
 
     def __init__(
@@ -58,6 +63,7 @@ class Distribution:
         systematic_offset_err: float,
         other_fields: dict = {},
         xbounds=(-np.inf, np.inf),
+        flag=None,
     ):
         """
         Initializes the Distribution class with given parameters.
@@ -87,6 +93,9 @@ class Distribution:
                 any other optional fields,
             xbounds: tuple, optional
                 Bounds for x values. Defaults to (-np.inf, np.inf).
+            flag: np.ndarray, optional
+                The EXFOR FLAG of each point, in the order of the points (like
+                statistical_err); None if the data set has no FLAG column.
         """
         self.subentry = subentry
         self.quantity = quantity
@@ -112,6 +121,8 @@ class Distribution:
         self.systematic_norm_err = systematic_norm_err
         self.systematic_offset_err = systematic_offset_err
         self.other_fields = other_fields
+        self.flag = flag
+        self.flag_notes = {}
 
     @classmethod
     def parse_errs_and_init(
@@ -130,6 +141,7 @@ class Distribution:
         statistical_err_treatment="independent",
         systematic_err_labels=None,
         systematic_err_treatment="independent",
+        flag=None,
     ):
         """
         Attempts to construct a Distribution object from the given parameters. Given
@@ -167,6 +179,8 @@ class Distribution:
                 Labels for systematic errors. If None, will be determined from y_err_labels.
             systematic_err_treatment: str, optional
                 Method to treat systematic errors. Defaults to "independent".
+            flag: np.ndarray, optional
+                The EXFOR FLAG of each point (parsing.parse_flag), sorted with the points.
 
         Returns:
         ----------
@@ -213,6 +227,7 @@ class Distribution:
             systematic_offset_err,
             other_fields={label: field for label, field in zip(y_err_labels, y_errs)},
             xbounds=xbounds,
+            flag=None if flag is None else flag[sort_by_x],
         )
 
     @staticmethod
@@ -312,6 +327,24 @@ class Distribution:
             systematic_err_labels,
         )
 
+    def add_flag(self, data: dict):
+        """Write the FLAG of the points into a to_dataframe dict: ``data["data"]["flag"]`` (null for no flag) and
+        ``data["flag_notes"]`` (keys the flag values as text, "1" for 1.0); nothing if the data set has no FLAG.
+        """
+        if self.flag is None:
+            return
+        data["data"]["flag"] = [None if np.isnan(f) else float(f) for f in self.flag]
+        if self.flag_notes:
+            data["flag_notes"] = {f"{k:g}": v for k, v in self.flag_notes.items()}
+
+    def read_flag(self, row):
+        """The inverse of add_flag, for from_dataframe."""
+        if "flag" in row["data"]:
+            self.flag = np.array(row["data"]["flag"], dtype=np.float64)
+        notes = row.get("flag_notes")
+        if isinstance(notes, dict):
+            self.flag_notes = {float(k): v for k, v in notes.items()}
+
     @classmethod
     def plot(cls):
         """
@@ -328,11 +361,8 @@ class EnergyDistribution(Distribution):
     energy and residual excitation energy
     """
 
-    def __init__(
-        self,
-        *args,
-    ):
-        super().__init__(*args, xbounds=(0, np.inf))
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, xbounds=(0, np.inf), **kwargs)
 
     @classmethod
     def parse_errs_and_init(
@@ -357,6 +387,7 @@ class EnergyDistribution(Distribution):
             d.systematic_norm_err,
             d.systematic_offset_err,
             d.other_fields,
+            flag=d.flag,
         )
 
     @classmethod
@@ -412,6 +443,7 @@ class EnergyDistribution(Distribution):
                 xs,
                 [data_err[i, :] for i in range(data_err.shape[0])],
                 error_columns,
+                flag=parse_flag(data_set),
                 **parsing_kwargs,
             )
         ]
@@ -509,6 +541,7 @@ class EnergyDistribution(Distribution):
             )
         if not np.allclose(self.systematic_offset_err, 0):
             data["data"]["systematic_offset_error"] = float(self.systematic_offset_err)
+        self.add_flag(data)
 
         return pd.DataFrame([data])
 
@@ -550,21 +583,21 @@ class EnergyDistribution(Distribution):
                 for key, field in row["data"]["other_fields"]:
                     other_fields[key] = np.array(field)
 
-            measurements.append(
-                cls(
-                    subentry,
-                    quantity,
-                    x_units,
-                    y_units,
-                    x,
-                    x_err,
-                    y,
-                    statistical_err,
-                    systematic_norm_err,
-                    systematic_offset_err,
-                    other_fields,
-                )
+            m = cls(
+                subentry,
+                quantity,
+                x_units,
+                y_units,
+                x,
+                x_err,
+                y,
+                statistical_err,
+                systematic_norm_err,
+                systematic_offset_err,
+                other_fields,
             )
+            m.read_flag(row)
+            measurements.append(m)
         return measurements
 
 
@@ -583,8 +616,9 @@ class AngularDistribution(Distribution):
         Ex_err: float,
         Ex_units: str,
         *args,
+        **kwargs,
     ):
-        super().__init__(*args, xbounds=(0, 180))
+        super().__init__(*args, xbounds=(0, 180), **kwargs)
         #: frame of the values as coded in EXFOR ("LAB" for DATA, "CM" for DATA-CM;
         #: parsing.parse_value_frame) and the label it was read from; None when the
         #: measurement was not parsed from EXFOR. x_units gives the angle frame.
@@ -632,6 +666,7 @@ class AngularDistribution(Distribution):
             d.systematic_norm_err,
             d.systematic_offset_err,
             d.other_fields,
+            flag=d.flag,
         )
 
     @classmethod
@@ -684,6 +719,7 @@ class AngularDistribution(Distribution):
             units,
             quantity,
             parsing_kwargs,
+            flag=parse_flag(data_set),
         )
         y_frame, y_label = parse_value_frame(data_set)
         for m in measurements:
@@ -823,6 +859,7 @@ class AngularDistribution(Distribution):
             )
         if not np.allclose(self.systematic_offset_err, 0):
             data["data"]["systematic_offset_error"] = float(self.systematic_offset_err)
+        self.add_flag(data)
 
         return pd.DataFrame([data])
 
@@ -878,27 +915,27 @@ class AngularDistribution(Distribution):
                 for key, field in row["data"]["other_fields"]:
                     other_fields[key] = np.array(field)
 
-            measurements.append(
-                AngularDistribution(
-                    energy,
-                    energy_err,
-                    energy_units,
-                    Ex,
-                    Ex_err,
-                    Ex_units,
-                    subentry,
-                    quantity,
-                    x_units,
-                    y_units,
-                    x,
-                    x_err,
-                    y,
-                    statistical_err,
-                    systematic_norm_err,
-                    systematic_offset_err,
-                    other_fields,
-                )
+            m = AngularDistribution(
+                energy,
+                energy_err,
+                energy_units,
+                Ex,
+                Ex_err,
+                Ex_units,
+                subentry,
+                quantity,
+                x_units,
+                y_units,
+                x,
+                x_err,
+                y,
+                statistical_err,
+                systematic_norm_err,
+                systematic_offset_err,
+                other_fields,
             )
+            m.read_flag(row)
+            measurements.append(m)
 
         return measurements
 
@@ -990,7 +1027,12 @@ def sort_subentry_data_by_energy(
     units,
     quantity,
     parsing_kwargs,
+    flag=None,
 ):
+    # the optional per-point FLAG follows every selection of the points
+    def take(a, mask):
+        return None if a is None else a[mask]
+
     angle_units, Einc_units, Ex_units, xs_units = units
     Einc_mask = np.logical_and(
         data[0, :] >= Einc_range[0],
@@ -998,6 +1040,7 @@ def sort_subentry_data_by_energy(
     )
     data = data[:, Einc_mask]
     data_err = data_err[:, Einc_mask]
+    flag = take(flag, Einc_mask)
 
     if not elastic_only:
         Ex_mask = np.logical_and(
@@ -1006,6 +1049,7 @@ def sort_subentry_data_by_energy(
         )
         data = data[:, Ex_mask]
         data_err = data_err[:, Ex_mask]
+        flag = take(flag, Ex_mask)
     # AngularDistribution objects sorted by incident energy,
     # then excitation energy or just incident enrgy if
     # elastic_only is True
@@ -1037,12 +1081,14 @@ def sort_subentry_data_by_energy(
                     data[6, mask],
                     [data_err[i, mask] for i in range(data_err.shape[0])],
                     error_columns,
+                    flag=take(flag, mask),
                     **parsing_kwargs,
                 )
             )
         else:
             subset = data[2:, mask]
             subset_err = data_err[:, mask]
+            subset_flag = take(flag, mask)
 
             # find set of unique residual excitation energies
             unique_Ex = np.unique(subset[0, :])
@@ -1068,6 +1114,7 @@ def sort_subentry_data_by_energy(
                         subset[4, mask],
                         [subset_err[i, mask] for i in range(data_err.shape[0])],
                         error_columns,
+                        flag=take(subset_flag, mask),
                         **parsing_kwargs,
                     )
                 )

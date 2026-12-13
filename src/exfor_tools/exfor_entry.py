@@ -2,7 +2,10 @@ r"""
 Library tools for parsing EXFOR entries
 """
 
+import re
+
 import numpy as np
+
 from x4i3.exfor_column_parsing import (
     errorSuffix,
     resolutionFWSuffix,
@@ -94,6 +97,31 @@ def extract_err_analysis(common_subent):
             ea_sections.append(section)
             start = True
     return "\n".join(ea_sections)
+
+
+_FLAG_NOTE = re.compile(r"\(\s*([-+]?(?:\d+\.?\d*|\.\d+))\s*\)\s*(.*)")
+
+
+def extract_flag_notes(entry_data, subentry):
+    """{flag value: text} from the BIB keyword FLAG of an entry's 001 subentry, overridden by the subentry's own,
+    e.g. 10277003: {1.0: "Measurement 1.", 2.0: "Measurement 2.", 3.0: "Measurement 3."}. A note starts with the
+    flag value in parentheses at the start of a line ("(1.) ..."); following lines continue it.
+    """
+    notes = {}
+    for key in (subentry[:-3] + "001", subentry):
+        sub = entry_data[key] if key in entry_data.keys() else None
+        if sub is None or "BIB" not in sub.keys() or "FLAG" not in sub["BIB"].keys():
+            continue
+        flag = None
+        for lines in sub["BIB"]["FLAG"].values():
+            for line in lines:
+                m = _FLAG_NOTE.match(line.strip())
+                if m:
+                    flag = float(m.group(1))
+                    notes[flag] = m.group(2).strip()
+                elif flag is not None and line.strip():
+                    notes[flag] += " " + line.strip()
+    return notes
 
 
 class ExforEntry:
@@ -212,6 +240,8 @@ class ExforEntry:
                     vocal=vocal,
                 )
                 for m in measurements:
+                    if m.flag is not None:
+                        m.flag_notes = extract_flag_notes(entry_data, key[1])
                     self.measurements.append(m)
                 for subentry, e in failed_parses.items():
                     self.failed_parses[key[0]] = (subentry, e)
