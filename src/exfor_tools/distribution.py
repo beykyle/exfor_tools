@@ -93,7 +93,8 @@ class Distribution:
         self.x_units = x_units
         self.y_units = y_units
 
-        sort_by_x = x.argsort()
+        # stable: points at the same x keep their EXFOR row order
+        sort_by_x = np.argsort(x, kind="stable")
         self.x = x[sort_by_x]
         self.x_err = x_err[sort_by_x]
         self.y = y[sort_by_x]
@@ -181,7 +182,8 @@ class Distribution:
             ValueError: If a column label in statistical_err_labels is not found in the
                 subentry or if an unknown statistical_err_treatment is provided.
         """
-        sort_by_x = x.argsort()
+        # stable: points at the same x (repeated measurements) keep their EXFOR row order
+        sort_by_x = np.argsort(x, kind="stable")
         y_errs = [y_err[sort_by_x] for y_err in y_errs]
         (
             statistical_err,
