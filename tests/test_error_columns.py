@@ -7,7 +7,8 @@
   label, which shifted every later label onto the next column: "ERR-T" held ERR-S, and
   a parse asking for ERR-T as the statistical error got ERR-S.
 - C1150002: p + 36Ar elastic in inverse kinematics with no error column at all; it used
-  to fail ("could not broadcast") unless parsed with vocal=True.
+  to fail ("could not broadcast") unless parsed with vocal=True. It now parses with NaN
+  errors (unknown, not zero): the caller excludes it or supplies an error rule.
 """
 
 import numpy as np
@@ -70,7 +71,8 @@ def test_no_error_column_parses():
     assert not e.failed_parses_by_subentry
     (m,) = e.measurements
     assert m.subentry == "C1150002" and m.rows == 23
-    assert m.other_fields == {} and np.all(m.statistical_err == 0)
+    # no error column: the errors are unknown (NaN), not zero
+    assert m.other_fields == {} and np.all(np.isnan(m.statistical_err))
 
 
 def test_energy_path_refuses_unconvertible_error_column():

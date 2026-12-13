@@ -646,7 +646,12 @@ class AngularDistribution(Distribution):
         elastic_only=False,
         vocal=False,
     ):
-        r"""unrolls subentry into individual AngularDistributions for each energy"""
+        r"""Unrolls subentry into individual AngularDistributions for each energy.
+
+        A data set without any error column of its values gets NaN statistical errors:
+        its uncertainty is unknown, not zero (a zero error would dominate a likelihood).
+        The caller must exclude such a set or supply an explicit error rule.
+        """
 
         Einc = parse_inc_energy(data_set)[0]
         Ex = np.nan_to_num(parse_ex_energy(data_set)[0])
@@ -688,6 +693,8 @@ class AngularDistribution(Distribution):
         y_frame, y_label = parse_value_frame(data_set)
         for m in measurements:
             m.y_frame, m.y_label = y_frame, y_label
+            if not error_columns:
+                m.statistical_err = np.full(m.rows, np.nan)
         return measurements
 
     @classmethod
