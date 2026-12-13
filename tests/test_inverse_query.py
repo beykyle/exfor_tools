@@ -116,3 +116,18 @@ def test_forward_beam_is_the_projectile():
         filter_kwargs=FILTER,
     )
     assert e.measurements and all(m.beam == (1, 0) for m in e.measurements)
+
+
+def test_curate_query_takes_both_codings():
+    from exfor_tools.curate import ReactionEntries, query_for_entries
+
+    p30S = Reaction(target=(30, 16), projectile=P, process="EL")
+    kwargs = {"elastic_only": True, "filter_kwargs": FILTER}
+    found, _ = query_for_entries(p30S, "dXS/dA", **kwargs)
+    assert "D0540" not in found
+    found, _ = query_for_entries(p30S, "dXS/dA", inverse_kinematics=True, **kwargs)
+    assert "D0540" in found
+    assert (
+        "D0540"
+        in ReactionEntries(p30S, "dXS/dA", inverse_kinematics=True, **kwargs).entries
+    )

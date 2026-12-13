@@ -21,12 +21,15 @@ def query_for_entries(
 
     reaction: the reaction to query
     quantity: The quantity to query.
-    kwargs: Additional keyword arguments for entry parsing.
+    kwargs: Additional keyword arguments for entry parsing (ExforEntry); with
+        inverse_kinematics=True the query also finds the inverse coding.
 
     Returns: A tuple containing successfully parsed entries and failed entries.
     """
 
-    entries = rxn.query_for_reaction(reaction, quantity)
+    entries = rxn.query_for_reaction(
+        reaction, quantity, inverse_kinematics=kwargs.get("inverse_kinematics", False)
+    )
     successfully_parsed_entries = {}
     failed_entries = {}
 
