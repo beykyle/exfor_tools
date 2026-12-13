@@ -86,3 +86,33 @@ def test_energy_path_refuses_unconvertible_error_column():
     )
     with pytest.raises(ValueError, match="Cannot convert error column EN"):
         parse_energy_dependent_xs(ds, data_error_columns=["EN"])
+
+
+def test_unconvertible_column_warns():
+    with pytest.warns(UserWarning, match="ASSUM1-ERR"):
+        _klug(statistical_err_labels=["ERR-T"], systematic_err_labels=[])
+
+
+def test_requested_unconvertible_column_is_an_error():
+    e = ExforEntry(
+        "22847",
+        Reaction(target=(12, 6), projectile=(1, 0), process="EL"),
+        "dXS/dA",
+        elastic_only=True,
+        filter_kwargs={"filter_lab_angle": False, "min_num_pts": 5},
+        parsing_kwargs={
+            "statistical_err_labels": ["ASSUM1-ERR"],
+            "systematic_err_labels": [],
+        },
+    )
+    assert "ASSUM1-ERR" in str(e.failed_parses_by_subentry["22847002"])
+
+
+def test_energy_data_set_without_error_column_has_nan_errors():
+    # 10639006: 120Sn total cross section, EN and DATA only
+    e = ExforEntry(
+        "10639", Reaction(target=(120, 50), projectile=(1, 0), process="TOT"), "XS"
+    )
+    (m,) = [m for m in e.measurements if m.subentry == "10639006"]
+    assert m.other_fields == {} and m.rows == 227
+    assert np.all(np.isnan(m.statistical_err))

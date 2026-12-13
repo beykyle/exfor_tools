@@ -1,3 +1,4 @@
+import warnings
 from collections import defaultdict
 from functools import reduce
 
@@ -636,9 +637,10 @@ def parse_angular_distribution(
     dropped = [l for l, e in zip(data_error_columns, xs_err) if e is None]
     error_columns = [l for l, e in zip(data_error_columns, xs_err) if e is not None]
     xs_err = [e for e in xs_err if e is not None]
-    if vocal and dropped:
-        print(
-            f"Warning: subentry {subentry}: error columns {dropped} not in the data's units"
+    if dropped:
+        warnings.warn(
+            f"Subentry {subentry}: error columns {dropped} cannot be converted to the"
+            " units of the data and are not used"
         )
 
     N = data_set.numrows()

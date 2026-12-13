@@ -135,7 +135,8 @@ class Distribution:
         Attempts to construct a Distribution object from the given parameters. Given
         a list of y errors with arbitrary labels, attempts to categorize them into
         statistical and systematic errors, and returns a Distribution object with
-        those errors categorized.
+        those errors categorized. A data set without any error column (y_err_labels
+        empty) gets NaN statistical errors: unknown, not zero.
 
         Parameters:
         ----------
@@ -200,6 +201,11 @@ class Distribution:
             systematic_err_labels,
             systematic_err_treatment,
         )
+        if not y_err_labels:
+            # no error column at all: the uncertainty is unknown, not zero (a zero error
+            # would dominate a likelihood); the caller must exclude the data set or
+            # supply an explicit error rule
+            statistical_err = np.full(len(x), np.nan)
         return cls(
             subentry,
             quantity,
@@ -648,9 +654,9 @@ class AngularDistribution(Distribution):
     ):
         r"""Unrolls subentry into individual AngularDistributions for each energy.
 
-        A data set without any error column of its values gets NaN statistical errors:
-        its uncertainty is unknown, not zero (a zero error would dominate a likelihood).
-        The caller must exclude such a set or supply an explicit error rule.
+        A data set without any error column of its values gets NaN statistical errors
+        (see Distribution.parse_errs_and_init). An error column requested by name in
+        parsing_kwargs that cannot be converted to the units of the data is an error.
         """
 
         Einc = parse_inc_energy(data_set)[0]
@@ -677,6 +683,17 @@ class AngularDistribution(Distribution):
             data_error_columns=err_labels,
             vocal=vocal,
         )
+        requested = (parsing_kwargs.get("statistical_err_labels") or []) + (
+            parsing_kwargs.get("systematic_err_labels") or []
+        )
+        unconvertible = [
+            l for l in requested if l in err_labels and l not in error_columns
+        ]
+        if unconvertible:
+            raise ValueError(
+                f"Error columns {unconvertible} of {subentry} were requested but cannot be"
+                " converted to the units of the data"
+            )
 
         measurements = sort_subentry_data_by_energy(
             subentry,
@@ -693,8 +710,6 @@ class AngularDistribution(Distribution):
         y_frame, y_label = parse_value_frame(data_set)
         for m in measurements:
             m.y_frame, m.y_label = y_frame, y_label
-            if not error_columns:
-                m.statistical_err = np.full(m.rows, np.nan)
         return measurements
 
     @classmethod
