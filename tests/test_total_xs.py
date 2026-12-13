@@ -13,6 +13,7 @@ with ``statistical_err_preference``.
 """
 
 import numpy as np
+import pytest
 
 from exfor_tools import ExforEntry
 from exfor_tools.db import __EXFOR_DB__
@@ -65,3 +66,23 @@ def test_err_analysis_is_the_field():
     assert extract_err_analysis(entry["10685002"]).startswith(
         "ERR-ANALYS (ERR-T) Total uncertainty includes uncertainties due"
     )
+
+
+def test_preference_matching_no_column_gives_nan():
+    # 10136004 has ERR-S and ERR-T; asking only for DATA-ERR finds neither
+    with pytest.warns(UserWarning, match="none of"):
+        e = _total(
+            "10136",
+            (40, 20),
+            parsing_kwargs={
+                "statistical_err_preference": ["DATA-ERR"],
+                "systematic_err_labels": [],
+            },
+        )
+    (m,) = [m for m in e.measurements if m.subentry == "10136004"]
+    assert np.all(np.isnan(m.statistical_err))
+
+
+def test_bibtex_without_title_has_no_title_field():
+    e = _total("11355", (0, 50), parsing_kwargs=PREFERENCE)
+    assert "title" not in e.bibtex()

@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 import pandas as pd
 
@@ -171,8 +173,8 @@ class Distribution:
             statistical_err_preference: list[str], optional
                 Instead of statistical_err_labels: the first of these labels that the
                 data set has is its statistical error (e.g. ["ERR-S", "DATA-ERR",
-                "ERR-T"]); none of them: no statistical error. Lets one set of parsing
-                options serve subentries with different error columns.
+                "ERR-T"]); none of them: NaN statistical errors and a warning. Lets one
+                set of parsing options serve subentries with different error columns.
 
         Returns:
         ----------
@@ -195,6 +197,11 @@ class Distribution:
             statistical_err_labels = [
                 label for label in statistical_err_preference if label in y_err_labels
             ][:1]
+            if not statistical_err_labels:
+                warnings.warn(
+                    f"Subentry {subentry}: none of {statistical_err_preference} among its"
+                    f" error columns {y_err_labels}; statistical errors set to NaN"
+                )
 
         sort_by_x = x.argsort()
         y_errs = [y_err[sort_by_x] for y_err in y_errs]
@@ -215,6 +222,9 @@ class Distribution:
             systematic_err_labels,
             systematic_err_treatment,
         )
+        if statistical_err_preference is not None and not statistical_err_labels:
+            # a preference that matches no column leaves the error unknown, not zero
+            statistical_err = np.full(len(x), np.nan)
         return cls(
             subentry,
             quantity,
