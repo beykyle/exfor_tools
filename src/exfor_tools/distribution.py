@@ -117,11 +117,14 @@ class Distribution:
 
         self.notes = []
 
-        self.statistical_err = statistical_err
+        # every per-point array follows the points through the sort by x
+        self.statistical_err = np.asarray(statistical_err)[sort_by_x]
         self.systematic_norm_err = systematic_norm_err
         self.systematic_offset_err = systematic_offset_err
-        self.other_fields = other_fields
-        self.flag = flag
+        self.other_fields = {
+            k: np.asarray(v)[sort_by_x] for k, v in other_fields.items()
+        }
+        self.flag = None if flag is None else np.asarray(flag)[sort_by_x]
         self.flag_notes = {}
 
     @classmethod
@@ -333,6 +336,11 @@ class Distribution:
         """
         if self.flag is None:
             return
+        if len(self.flag) != len(self.x):
+            raise ValueError(
+                f"{self.subentry}: {len(self.flag)} flags for {len(self.x)} points; the points"
+                " changed without their flags"
+            )
         data["data"]["flag"] = [None if np.isnan(f) else float(f) for f in self.flag]
         if self.flag_notes:
             data["flag_notes"] = {f"{k:g}": v for k, v in self.flag_notes.items()}

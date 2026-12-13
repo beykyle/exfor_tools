@@ -123,3 +123,88 @@ def test_energy_distribution_flag():
     assert m.flag_notes == NOTES
     (back,) = EnergyDistribution.from_dataframe(m.to_dataframe())
     assert np.array_equal(back.flag, m.flag)
+
+
+def test_direct_construction_sorts_every_per_point_array():
+    m = AngularDistribution(
+        10.0,
+        0.0,
+        "MeV",
+        0.0,
+        0.0,
+        "MeV",
+        "X0001002",
+        "dXS/dA",
+        "CM-degrees",
+        "barns/ster",
+        np.array([30.0, 10.0, 20.0]),
+        np.zeros(3),
+        np.array([3.0, 1.0, 2.0]),
+        np.array([0.3, 0.1, 0.2]),
+        0.0,
+        0.0,
+        {"ERR-S": np.array([0.03, 0.01, 0.02])},
+        flag=np.array([3.0, 1.0, 2.0]),
+    )
+    assert np.array_equal(m.x, [10, 20, 30])
+    for a in (m.y, m.statistical_err * 10, m.other_fields["ERR-S"] * 100, m.flag):
+        assert np.allclose(a, [1, 2, 3])
+
+
+def test_flag_out_of_step_with_points_is_an_error(lambropoulos):
+    m = lambropoulos[0]
+    m.x, m.y, m.statistical_err = m.x[1:], m.y[1:], m.statistical_err[1:]
+    with pytest.raises(ValueError, match="flags for"):
+        m.to_dataframe()
+
+
+def test_flag_notes_failure_fails_only_that_subentry(monkeypatch):
+    import exfor_tools.exfor_entry as ee
+
+    def broken(entry_data, subentry):
+        raise ValueError("unexpected BIB FLAG layout")
+
+    monkeypatch.setattr(ee, "extract_flag_notes", broken)
+    e = _entry_10277()
+    assert "unexpected BIB FLAG layout" in str(e.failed_parses_by_subentry["10277005"])
+    assert not [m for m in e.measurements if m.subentry == "10277005"]
+
+
+def test_two_flag_columns_are_an_error():
+    class Table:
+        labels = ["ANG", "DATA", "FLAG", "FLAG"]
+        units = ["ADEG", "MB/SR", "NO-DIM", "NO-DIM"]
+        data = [[10.0, 1.0, 1.0, 2.0]]
+
+    with pytest.raises(ValueError, match="at most one FLAG column"):
+        parse_flag(Table())
+
+
+def test_flag_notes_without_leading_punctuation():
+    from exfor_tools.exfor_entry import extract_flag_notes
+
+    notes = extract_flag_notes(
+        __EXFOR_DB__.retrieve(ENTRY="O0124")["O0124"], "O0124002"
+    )
+    assert notes and not any(v[:1] in ".,:;- " for v in notes.values())
+
+
+def test_flag_is_a_reserved_parsing_kwarg():
+    with pytest.raises(ValueError, match="flag"):
+        ExforEntry(
+            "10277",
+            Reaction(target=(92, 42), projectile=N, process="EL"),
+            "dXS/dA",
+            parsing_kwargs={"flag": None},
+        )
+
+
+def _entry_10277():
+    return ExforEntry(
+        "10277",
+        Reaction(target=(92, 42), projectile=N, process="EL"),
+        "dXS/dA",
+        elastic_only=True,
+        filter_kwargs={"filter_lab_angle": False, "min_num_pts": 4},
+        parsing_kwargs={"statistical_err_labels": [], "systematic_err_labels": []},
+    )
