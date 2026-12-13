@@ -130,6 +130,7 @@ class Distribution:
         statistical_err_treatment="independent",
         systematic_err_labels=None,
         systematic_err_treatment="independent",
+        statistical_err_preference=None,
     ):
         """
         Attempts to construct a Distribution object from the given parameters. Given
@@ -167,6 +168,11 @@ class Distribution:
                 Labels for systematic errors. If None, will be determined from y_err_labels.
             systematic_err_treatment: str, optional
                 Method to treat systematic errors. Defaults to "independent".
+            statistical_err_preference: list[str], optional
+                Instead of statistical_err_labels: the first of these labels that the
+                data set has is its statistical error (e.g. ["ERR-S", "DATA-ERR",
+                "ERR-T"]); none of them: no statistical error. Lets one set of parsing
+                options serve subentries with different error columns.
 
         Returns:
         ----------
@@ -181,6 +187,15 @@ class Distribution:
             ValueError: If a column label in statistical_err_labels is not found in the
                 subentry or if an unknown statistical_err_treatment is provided.
         """
+        if statistical_err_preference is not None:
+            if statistical_err_labels is not None:
+                raise ValueError(
+                    "Give statistical_err_labels or statistical_err_preference, not both"
+                )
+            statistical_err_labels = [
+                label for label in statistical_err_preference if label in y_err_labels
+            ][:1]
+
         sort_by_x = x.argsort()
         y_errs = [y_err[sort_by_x] for y_err in y_errs]
         (
