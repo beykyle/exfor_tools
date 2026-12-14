@@ -6,6 +6,7 @@ from .parsing import (
     parse_energy_distribution,
     parse_ex_energy,
     parse_flag,
+    parse_beam,
     parse_inc_energy,
     parse_value_frame,
     unit_symbols,
@@ -102,7 +103,8 @@ class Distribution:
         self.x_units = x_units
         self.y_units = y_units
 
-        sort_by_x = x.argsort()
+        # stable: points at the same x keep their EXFOR row order
+        sort_by_x = np.argsort(x, kind="stable")
         self.x = x[sort_by_x]
         self.x_err = x_err[sort_by_x]
         self.y = y[sort_by_x]
@@ -126,6 +128,7 @@ class Distribution:
         }
         self.flag = None if flag is None else np.asarray(flag)[sort_by_x]
         self.flag_notes = {}
+        self.beam = None
 
     @classmethod
     def parse_errs_and_init(
@@ -198,7 +201,8 @@ class Distribution:
             ValueError: If a column label in statistical_err_labels is not found in the
                 subentry or if an unknown statistical_err_treatment is provided.
         """
-        sort_by_x = x.argsort()
+        # stable: points at the same x (repeated measurements) keep their EXFOR row order
+        sort_by_x = np.argsort(x, kind="stable")
         y_errs = [y_err[sort_by_x] for y_err in y_errs]
         (
             statistical_err,
@@ -440,21 +444,21 @@ class EnergyDistribution(Distribution):
         )
         Einc_units, Ex_units, xs_units = units
 
-        return [
-            EnergyDistribution.parse_errs_and_init(
-                subentry,
-                quantity,
-                Einc_units,
-                xs_units,
-                Einc_lab,
-                Einc_lab_err,
-                xs,
-                [data_err[i, :] for i in range(data_err.shape[0])],
-                error_columns,
-                flag=parse_flag(data_set),
-                **parsing_kwargs,
-            )
-        ]
+        m = EnergyDistribution.parse_errs_and_init(
+            subentry,
+            quantity,
+            Einc_units,
+            xs_units,
+            Einc_lab,
+            Einc_lab_err,
+            xs,
+            [data_err[i, :] for i in range(data_err.shape[0])],
+            error_columns,
+            flag=parse_flag(data_set),
+            **parsing_kwargs,
+        )
+        m.beam = parse_beam(data_set)
+        return [m]
 
     @classmethod
     def plot(
@@ -730,8 +734,10 @@ class AngularDistribution(Distribution):
             flag=parse_flag(data_set),
         )
         y_frame, y_label = parse_value_frame(data_set)
+        beam = parse_beam(data_set)
         for m in measurements:
             m.y_frame, m.y_label = y_frame, y_label
+            m.beam = beam
         return measurements
 
     @classmethod

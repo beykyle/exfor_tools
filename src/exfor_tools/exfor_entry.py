@@ -144,9 +144,13 @@ class ExforEntry:
         elastic_only=False,
         parsing_kwargs={},
         filter_kwargs={},
+        inverse_kinematics=False,
     ):
         r"""Einc_range is applied to the incident energy as parse_inc_energy returns it: MeV for ordinary kinematics,
         MeV per nucleon for inverse kinematics (projectile heavier than the target; x_units/Einc_units "MEV/A").
+        inverse_kinematics: also take the data sets that code ``reaction`` in inverse kinematics
+        (``reaction.inverse()``). Each measurement's ``beam`` (parsing.parse_beam) says which nucleus carried the
+        incident energy.
         """
         if "flag" in parsing_kwargs:
             raise ValueError(
@@ -225,7 +229,10 @@ class ExforEntry:
             if not candidates:
                 continue
             x4_reaction = (
-                rxn.matching_reaction(self.reaction, data_set) or candidates[0]
+                rxn.matching_reaction(
+                    self.reaction, data_set, inverse_kinematics=inverse_kinematics
+                )
+                or candidates[0]
             )
 
             quantity = list(x4_reaction.quantity)
@@ -237,7 +244,9 @@ class ExforEntry:
             if (
                 quantity in self.exfor_quantities
                 and self.filter_subentries(data_set, **filter_kwargs)
-                and rxn.is_match(self.reaction, data_set, self.vocal)
+                and rxn.is_match(
+                    self.reaction, data_set, self.vocal, inverse_kinematics
+                )
             ):
                 measurements, failed_parses = attempt_parse_subentry(
                     MeasurementClass,

@@ -440,6 +440,42 @@ def inverse_kinematics_projectile_A(data_set):
     return None
 
 
+def _A_Z(particle):
+    """(A, Z) of an x4i3 particle or nucleus, a natural target's A (0 or -3000) as 0; None if either is unknown."""
+    try:
+        A, Z = int(particle.getA()), int(particle.getZ())
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return (0 if A < 0 else A), Z
+
+
+def parse_beam(data_set):
+    """(A, Z) of the beam: the nucleus whose kinetic energy the incident energy (EN) is; None if not known.
+
+    It is the coded projectile, except in an inverse-kinematics experiment coded in normal kinematics: a projectile
+    of mass number 1 with the energy given per nucleon (MEV/A, MEV/U, ...), e.g. 8-O-20(P,EL) at 43 MEV/A (F0818),
+    where the beam was the 20O; then it is the coded target. In inverse coding (1-H-1(8-O-20,EL), see
+    inverse_kinematics_projectile_A) it is the projectile. A per-nucleon energy (units "MEV/A" from
+    parse_inc_energy) is per nucleon of this nucleus; converting it (e.g. to an equivalent proton energy) is the
+    caller's choice.
+    """
+    members = _reaction_members(data_set)
+    if not members:
+        return None
+    projectiles = [_A_Z(r.proj) for r in members]
+    A_inverse = inverse_kinematics_projectile_A(data_set)
+    if A_inverse is not None:
+        return next((p for p in projectiles if p and p[0] == A_inverse), None)
+    per_nucleon = any(
+        str(u).upper() in PER_NUCLEON_ENERGY_UNITS
+        for label, u in zip(data_set.labels, data_set.units)
+        if label in _INC_ENERGY_LABELS + ["EN-MIN", "EN-MAX"]
+    )
+    if projectiles[0] and projectiles[0][0] == 1 and per_nucleon:
+        return _A_Z(members[0].targ)
+    return projectiles[0]
+
+
 def _projectile_A(data_set):
     """The projectile's mass number (first member with one), for converting a total-energy error column."""
     for r in _reaction_members(data_set):
