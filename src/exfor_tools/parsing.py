@@ -266,6 +266,24 @@ def parse_differential_data(
     return xs, xs_err, xs_units
 
 
+def parse_flag(data_set):
+    r"""
+    The EXFOR ``FLAG`` column of a data set, one float per row (NaN where the row has
+    no flag), or None if the data set has no FLAG column. Flags mark rows that belong
+    together, e.g. repeated measurements ("Measurement 1/2/3" in 10277); their meaning
+    is the free text of the BIB keyword FLAG (``exfor_entry.extract_flag_notes``).
+    """
+    idx = [i for i, label in enumerate(data_set.labels) if label == "FLAG"]
+    if not idx:
+        return None
+    if len(idx) > 1:
+        raise ValueError(f"Expected at most one FLAG column, found {len(idx)}")
+    return np.array(
+        [np.nan if row[idx[0]] is None else row[idx[0]] for row in data_set.data],
+        dtype=np.float64,
+    )
+
+
 def parse_ex_energy(data_set):
     Ex = reduce(condenseColumn, [c.getValue(data_set) for c in energyExParserList])
 
