@@ -85,6 +85,19 @@ class Reaction:
     def __repr__(self):
         return self.__str__()
 
+    def inverse(self):
+        """The same reaction coded in inverse kinematics, target and projectile swapped: p + 20O elastic,
+        ``Reaction((20, 8), (1, 1), process="EL")``, becomes ``Reaction((1, 1), (20, 8), process="EL")``, which EXFOR
+        writes 1-H-1(8-O-20,EL)1-H-1. Defined for a process (EL, INL, NON, TOT, ...) whose residual, if named, is
+        the target; an outgoing particle or another residual has no single inverse coding.
+        """
+        if self.process is None or self.residual not in (None, self.target):
+            raise ValueError(f"{self} has no single inverse-kinematics coding")
+        residual = None if self.residual is None else self.projectile
+        return Reaction(
+            self.projectile, self.target, process=self.process, residual=residual
+        )
+
     def __eq__(self, other):
         if not isinstance(other, Reaction):
             return NotImplemented
@@ -160,7 +173,9 @@ def get_exfor_reaction_query(reaction: Reaction):
     return f"{projectile},{prod}"
 
 
-def query_for_reaction(reaction: Reaction, quantity: str):
+def query_for_reaction(
+    reaction: Reaction, quantity: str, inverse_kinematics: bool = False
+):
     """
     Queries the EXFOR database for entries matching the given reaction
         and quantity.
@@ -168,19 +183,27 @@ def query_for_reaction(reaction: Reaction, quantity: str):
     Parameters:
         reaction (Reaction): The reaction object to query
         quantity (str): The quantity to query
+        inverse_kinematics (bool): also the entries that code the reaction in
+            inverse kinematics (``reaction.inverse()``, e.g. 1-H-1(8-O-20,EL) for
+            p + 20O elastic)
 
     Returns:
         list: A list of keys representing the matching entries in the EXFOR
             database.
     """
     exfor_quantity = quantity_matches[quantity][0][0]
-    entries = __EXFOR_DB__.query(
-        quantity=exfor_quantity,
-        target=get_exfor_target_symbol(*reaction.target),
-        projectile=get_exfor_projectile_symbol(*reaction.projectile),
-        reaction=get_exfor_reaction_query(reaction),
-    ).keys()
-    return entries
+    codings = [reaction] + ([reaction.inverse()] if inverse_kinematics else [])
+    entries = {}
+    for r in codings:
+        entries.update(
+            __EXFOR_DB__.query(
+                quantity=exfor_quantity,
+                target=get_exfor_target_symbol(*r.target),
+                projectile=get_exfor_projectile_symbol(*r.projectile),
+                reaction=get_exfor_reaction_query(r),
+            )
+        )
+    return entries.keys()
 
 
 #: Columns by which a data set states which residual excitation it covers. Some
@@ -233,25 +256,31 @@ def candidate_reactions(subentry) -> list:
     return []
 
 
-def matching_reaction(reaction: Reaction, subentry, vocal=False):
-    """The member of ``candidate_reactions(subentry)`` that matches ``reaction``, or None."""
+def matching_reaction(
+    reaction: Reaction, subentry, vocal=False, inverse_kinematics=False
+):
+    """The member of ``candidate_reactions(subentry)`` that matches ``reaction`` (or, with ``inverse_kinematics``,
+    its inverse coding ``reaction.inverse()``), or None."""
+    codings = [reaction] + ([reaction.inverse()] if inverse_kinematics else [])
     for r in candidate_reactions(subentry):
-        if _is_match_one(reaction, r, subentry):
+        if any(_is_match_one(c, r, subentry) for c in codings):
             return r
     return None
 
 
-def is_match(reaction: Reaction, subentry, vocal=False):
+def is_match(reaction: Reaction, subentry, vocal=False, inverse_kinematics=False):
     """Checks if the reaction matches a given subentry (any member of a coupled reaction).
 
     Args:
         subentry: The subentry to match against.
         vocal (bool, optional): If True, provides verbose output. Defaults to False.
+        inverse_kinematics (bool, optional): also match the reaction coded in
+            inverse kinematics (``reaction.inverse()``). Defaults to False.
 
     Returns:
         bool: True if the reaction matches the subentry, False otherwise.
     """
-    return matching_reaction(reaction, subentry, vocal) is not None
+    return matching_reaction(reaction, subentry, vocal, inverse_kinematics) is not None
 
 
 def _is_match_one(reaction: Reaction, x4_reaction, subentry):

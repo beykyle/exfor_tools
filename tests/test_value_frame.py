@@ -79,15 +79,19 @@ def test_parse_value_frame_needs_one_value_column():
 
 
 def test_value_frame_pointer_variant():
-    """10685003: columns ``DATA-CM`` with pointers 1 and 2; the pointer-1 set is CM
-    (label without the pointer) with the pointer-1 values (362.4 mb/sr at 21.6 deg,
-    4.078 MeV), not pointer 2's (368.1)."""
+    """10685003: columns ``DATA-CM`` with pointers 1 and 2; both sets are CM (label
+    without the pointer) and keep their own values at 21.6 deg, 4.078 MeV: pointer 1
+    (with DATA-ERR) 362.4 mb/sr, pointer 2 (no error column) 368.1 mb/sr."""
     ms = _measurements("10685", "10685003", (12, 6), N, "dXS/dA")
     for m in ms:
         assert (m.y_frame, m.y_label) == ("CM", "DATA-CM")
         assert m.x_units == "CM-degrees"
-    (m,) = [m for m in ms if m.Einc == pytest.approx(4.078)]
-    assert m.y[list(m.x).index(21.6)] == pytest.approx(0.3624)
+    at = {
+        tuple(m.other_fields): m.y[list(m.x).index(21.6)]
+        for m in ms
+        if m.Einc == pytest.approx(4.078)
+    }
+    assert at == {("DATA-ERR",): pytest.approx(0.3624), (): pytest.approx(0.3681)}
 
 
 class _Table:

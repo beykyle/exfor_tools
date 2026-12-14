@@ -2,7 +2,10 @@ r"""
 Library tools for parsing EXFOR entries
 """
 
+import re
+
 import numpy as np
+
 from x4i3.exfor_column_parsing import (
     errorSuffix,
     resolutionFWSuffix,
@@ -16,12 +19,18 @@ from .distribution import AngularDistribution, Distribution, EnergyDistribution
 from .parsing import quantity_matches, quantity_symbols
 
 
-def attempt_parse_subentry(MeasurementClass, *args, **kwargs):
+def attempt_parse_subentry(MeasurementClass, *args, entry_data=None, **kwargs):
+    """Parse one subentry (args[0]); a failure, including reading the meaning of its
+    flags from ``entry_data``, is returned for that subentry only."""
     failed_parses = {}
     measurements = []
     try:
         measurements = MeasurementClass.parse_subentry(*args, **kwargs)
+        for m in measurements:
+            if m.flag is not None and entry_data is not None:
+                m.flag_notes = extract_flag_notes(entry_data, args[0])
     except Exception as e:
+        measurements = []
         subentry = args[0]
         if kwargs.get("vocal", False):
             print(f"Failed to parse subentry {subentry}:\n\t{e}")
@@ -92,6 +101,32 @@ def extract_err_analysis(subentry):
     return repr(bib["ERR-ANALYS"]).rstrip("\n")
 
 
+_FLAG_NOTE = re.compile(r"\(\s*([-+]?(?:\d+\.?\d*|\.\d+))\s*\)\s*(.*)")
+
+
+def extract_flag_notes(entry_data, subentry):
+    """{flag value: text} from the BIB keyword FLAG of an entry's 001 subentry, overridden by the subentry's own,
+    e.g. 10277003: {1.0: "Measurement 1.", 2.0: "Measurement 2.", 3.0: "Measurement 3."}. A note starts with the
+    flag value in parentheses at the start of a line ("(1.) ..."); following lines continue it.
+    """
+    notes = {}
+    for key in (subentry[:-3] + "001", subentry):
+        sub = entry_data[key] if key in entry_data.keys() else None
+        if sub is None or "BIB" not in sub.keys() or "FLAG" not in sub["BIB"].keys():
+            continue
+        flag = None
+        for lines in sub["BIB"]["FLAG"].values():
+            for line in lines:
+                m = _FLAG_NOTE.match(line.strip())
+                if m:
+                    flag = float(m.group(1))
+                    # EXFOR text sometimes starts with punctuation: "(1.) .THE DATA FROM FIG.1"
+                    notes[flag] = m.group(2).strip().lstrip(".,:;- ")
+                elif flag is not None and line.strip():
+                    notes[flag] += " " + line.strip()
+    return notes
+
+
 class ExforEntry:
     def __init__(
         self,
@@ -105,10 +140,18 @@ class ExforEntry:
         elastic_only=False,
         parsing_kwargs={},
         filter_kwargs={},
+        inverse_kinematics=False,
     ):
         r"""Einc_range is applied to the incident energy as parse_inc_energy returns it: MeV for ordinary kinematics,
         MeV per nucleon for inverse kinematics (projectile heavier than the target; x_units/Einc_units "MEV/A").
+        inverse_kinematics: also take the data sets that code ``reaction`` in inverse kinematics
+        (``reaction.inverse()``). Each measurement's ``beam`` (parsing.parse_beam) says which nucleus carried the
+        incident energy.
         """
+        if "flag" in parsing_kwargs:
+            raise ValueError(
+                "parsing_kwargs may not set 'flag': the FLAG column is read from the data set"
+            )
         self.vocal = vocal
         self.entry = entry
         self.reaction = reaction
@@ -182,7 +225,10 @@ class ExforEntry:
             if not candidates:
                 continue
             x4_reaction = (
-                rxn.matching_reaction(self.reaction, data_set) or candidates[0]
+                rxn.matching_reaction(
+                    self.reaction, data_set, inverse_kinematics=inverse_kinematics
+                )
+                or candidates[0]
             )
 
             quantity = list(x4_reaction.quantity)
@@ -194,7 +240,9 @@ class ExforEntry:
             if (
                 quantity in self.exfor_quantities
                 and self.filter_subentries(data_set, **filter_kwargs)
-                and rxn.is_match(self.reaction, data_set, self.vocal)
+                and rxn.is_match(
+                    self.reaction, data_set, self.vocal, inverse_kinematics
+                )
             ):
                 measurements, failed_parses = attempt_parse_subentry(
                     MeasurementClass,
@@ -206,6 +254,7 @@ class ExforEntry:
                     Ex_range=self.Ex_range,
                     elastic_only=elastic_only,
                     vocal=vocal,
+                    entry_data=entry_data,
                 )
                 for m in measurements:
                     self.measurements.append(m)
