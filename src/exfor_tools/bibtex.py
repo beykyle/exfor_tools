@@ -92,7 +92,9 @@ def bibtex_article_from_x4bibmetadata(meta, citekey=None):
     authors = [norm(a) for a in authors if norm(a)]
     author_bib = " and ".join(tex_escape(a) for a in authors) if authors else None
 
-    title = norm(getattr(meta, "title", "")) or None
+    # x4i3's meta() gives the string "None" for an entry without TITLE
+    title = getattr(meta, "title", None)
+    title = None if title in (None, "None", "") else norm(title) or None
 
     year = getattr(meta, "year", None)
     year = None if year in (None, "None", "") else norm(year)

@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 import pandas as pd
 
@@ -147,6 +149,7 @@ class Distribution:
         statistical_err_treatment="independent",
         systematic_err_labels=None,
         systematic_err_treatment="independent",
+        statistical_err_preference=None,
         flag=None,
     ):
         """
@@ -186,6 +189,11 @@ class Distribution:
                 Labels for systematic errors. If None, will be determined from y_err_labels.
             systematic_err_treatment: str, optional
                 Method to treat systematic errors. Defaults to "independent".
+            statistical_err_preference: list[str], optional
+                Instead of statistical_err_labels: the first of these labels that the
+                data set has is its statistical error (e.g. ["ERR-S", "DATA-ERR",
+                "ERR-T"]); none of them: NaN statistical errors and a warning. Lets one
+                set of parsing options serve subentries with different error columns.
             flag: np.ndarray, optional
                 The EXFOR FLAG of each point (parsing.parse_flag), sorted with the points.
 
@@ -202,6 +210,20 @@ class Distribution:
             ValueError: If a column label in statistical_err_labels is not found in the
                 subentry or if an unknown statistical_err_treatment is provided.
         """
+        if statistical_err_preference is not None:
+            if statistical_err_labels is not None:
+                raise ValueError(
+                    "Give statistical_err_labels or statistical_err_preference, not both"
+                )
+            statistical_err_labels = [
+                label for label in statistical_err_preference if label in y_err_labels
+            ][:1]
+            if not statistical_err_labels:
+                warnings.warn(
+                    f"Subentry {subentry}: none of {statistical_err_preference} among its"
+                    f" error columns {y_err_labels}; statistical errors set to NaN"
+                )
+
         # stable: points at the same x (repeated measurements) keep their EXFOR row order
         sort_by_x = np.argsort(x, kind="stable")
         y_errs = [y_err[sort_by_x] for y_err in y_errs]
@@ -222,10 +244,10 @@ class Distribution:
             systematic_err_labels,
             systematic_err_treatment,
         )
-        if not y_err_labels:
-            # no error column at all: the uncertainty is unknown, not zero (a zero error
-            # would dominate a likelihood); the caller must exclude the data set or
-            # supply an explicit error rule
+        if not y_err_labels or (
+            statistical_err_preference is not None and not statistical_err_labels
+        ):
+            # Unknown uncertainty is NaN, not zero; a zero would dominate a likelihood.
             statistical_err = np.full(len(x), np.nan)
         return cls(
             subentry,
