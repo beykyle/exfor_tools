@@ -1,3 +1,4 @@
+import warnings
 from collections import defaultdict
 from functools import reduce
 
@@ -132,9 +133,55 @@ energyExParserList = [
 ]
 
 
+def parse_data_errors(data_set, labels, xs, xs_units, match_units):
+    r"""
+    The error columns ``labels`` of a data set, converted to the units ``xs_units`` of
+    its values ``xs``: a list with one entry per label, in order. An entry is None if
+    the column's units are not among ``match_units`` (x4i3 then reads nothing), e.g. an
+    ``ASSUM1-ERR`` in MB beside angular data in MB/SR: it is not an error of the values.
+    The caller decides what a None means; the list stays aligned with ``labels``.
+
+    A label may legitimately repeat: some subentries carry two DATA-ERR columns, one in
+    per-cent and one in absolute units, each mostly null, which together make up the
+    uncertainty. They are taken in order, one per occurrence of the label in ``labels``.
+    """
+    errs = []
+    seen_labels = defaultdict(int)
+    for label in labels:
+        idx = [i for i, value in enumerate(data_set.labels) if value == label]
+        if not idx:
+            raise ValueError(f"Subentry does not have a column called {label}")
+        occurrence = seen_labels[label]
+        seen_labels[label] += 1
+        if occurrence >= len(idx):
+            raise ValueError(
+                f"Requested {occurrence + 1} {label} columns, found {len(idx)}"
+            )
+
+        err_parser = X4ColumnParser(match_labels=[label], match_units=match_units)
+        err = err_parser.getColumn(idx[occurrence], data_set)
+        err_units = err[1]
+        if err_units is None:
+            errs.append(None)
+            continue
+
+        err_data = np.nan_to_num(np.array(err[2:], dtype=np.float64))
+        if "PER-CENT" in err_units:
+            err_data *= xs / 100
+        elif err_units != xs_units:
+            raise ValueError(
+                f"Attempted to extract error column {err[0]} with incompatible units "
+                f"{err_units} for data column with units {xs_units}"
+            )
+        errs.append(err_data)
+    return errs
+
+
 def parse_energy_dependent_xs(data_set, data_error_columns=["DATA-ERR"]):
     r"""
-    Extract energy dependent quantities (e.g. total cross section, polarization)
+    Extract energy dependent quantities (e.g. total cross section, polarization).
+    Returns the values, one error array per label in ``data_error_columns`` (in order),
+    and the units. An error column whose units cannot be converted is an error.
     """
     xs = reduce(condenseColumn, [c.getValue(data_set) for c in csDataParserList])
     if xs[1] not in crossSectionUnits + noUnits:
@@ -144,47 +191,18 @@ def parse_energy_dependent_xs(data_set, data_error_columns=["DATA-ERR"]):
     units = xs[1]
     xs = np.array(xs[2:], dtype=np.float64)
 
-    # parse errors
-    xs_err = []
-    seen_labels = defaultdict(int)
-    for label in data_error_columns:
-        # parse error column
-        err_parser = X4ColumnParser(
-            match_labels=reduce(
-                lambda x, y: x + y,
-                [label],
-            ),
-            match_units=crossSectionUnits + percentUnits + noUnits,
-        )
-
-        if label not in data_set.labels:
-            raise ValueError(f"Subentry does not have a column called {label}")
-        else:
-            iyerr = [idx for idx, value in enumerate(data_set.labels) if value == label]
-            # A label may legitimately repeat: some subentries carry two DATA-ERR
-            # columns, one in per-cent and one in absolute units, each mostly null,
-            # which together make up the uncertainty. Take them in order, one per
-            # occurrence of the label in data_error_columns, rather than refusing.
-            occurrence = seen_labels[label]
-            seen_labels[label] += 1
-            if occurrence >= len(iyerr):
-                raise ValueError(
-                    f"Requested {occurrence + 1} {label} columns, found {len(iyerr)}"
-                )
-
-            err = err_parser.getColumn(iyerr[occurrence], data_set)
-            err_units = err[1]
-            err_data = np.nan_to_num(np.array(err[2:], dtype=np.float64))
-            # convert to same units as data
-            if "PER-CENT" in err_units:
-                err_data *= xs / 100
-            elif err_units != units:
-                raise ValueError(
-                    f"Attempted to extract error column {err[0]} with incompatible units"
-                    f"{err_units} for data column with units {units}"
-                )
-
-            xs_err.append(err_data)
+    xs_err = parse_data_errors(
+        data_set,
+        data_error_columns,
+        xs,
+        units,
+        crossSectionUnits + percentUnits + noUnits,
+    )
+    for label, err in zip(data_error_columns, xs_err):
+        if err is None:
+            raise ValueError(
+                f"Cannot convert error column {label} to the units of the data ({units})"
+            )
     return xs, xs_err, units
 
 
@@ -225,66 +243,26 @@ def parse_differential_data(
 ):
     r"""
     Extract differential cross section (potentially as ratio to Rutherford).
+    Returns the values, one entry per label in ``data_error_columns`` (in order: the
+    error array, or None for a column whose units cannot be converted to the data's,
+    see :func:`parse_data_errors`), and the units.
     The frame of the values is given by :func:`parse_value_frame`.
     """
     data_parser = _differential_data_parser()
     match_idxs = data_parser.allMatches(data_set)
     if len(match_idxs) != 1:
         raise ValueError(f"Expected only one DATA column, found {len(match_idxs)}")
-    iy = match_idxs[0]
-    data_column = data_parser.getColumn(iy, data_set)
+    data_column = data_parser.getColumn(match_idxs[0], data_set)
     xs_units = data_column[1]
     xs = np.array(data_column[2:], dtype=np.float64)
 
-    # parse errors
-    xs_err = []
-    seen_labels = defaultdict(int)
-    for label in data_error_columns:
-        # parse error column
-        err_parser = X4ColumnParser(
-            match_labels=reduce(
-                lambda x, y: x + y,
-                [label],
-            ),
-            match_units=angDistUnits + percentUnits + noUnits,
-        )
-
-        if label not in data_set.labels:
-            raise ValueError(f"Subentry does not have a column called {label}")
-        else:
-            iyerr = [idx for idx, value in enumerate(data_set.labels) if value == label]
-            # A label may legitimately repeat: some subentries carry two DATA-ERR
-            # columns, one in per-cent and one in absolute units, each mostly null,
-            # which together make up the uncertainty. Take them in order, one per
-            # occurrence of the label in data_error_columns, rather than refusing.
-            occurrence = seen_labels[label]
-            seen_labels[label] += 1
-            if occurrence >= len(iyerr):
-                raise ValueError(
-                    f"Requested {occurrence + 1} {label} columns, found {len(iyerr)}"
-                )
-
-            err = err_parser.getColumn(iyerr[occurrence], data_set)
-            if np.all([x is None for x in err]):
-                continue
-
-            err_units = err[1]
-            if err_units is None:
-                raise ValueError(f"no units given for error column {err[0]}")
-
-            err_data = np.nan_to_num(np.array(err[2:], dtype=np.float64))
-
-            # convert to same units as data
-            if "PER-CENT" in err_units:
-                err_data *= xs / 100
-            elif err_units != xs_units:
-                raise ValueError(
-                    f"Attempted to extract error column {err[0]} with incompatible units"
-                    f"{err_units} for data column {data_column[0]} with units {xs_units}"
-                )
-
-            xs_err.append(err_data)
-
+    xs_err = parse_data_errors(
+        data_set,
+        data_error_columns,
+        xs,
+        xs_units,
+        angDistUnits + percentUnits + noUnits,
+    )
     return xs, xs_err, xs_units
 
 
@@ -690,9 +668,19 @@ def parse_angular_distribution(
         new_exception = type(e)(f"Error while parsing {subentry}: {e}")
         raise new_exception from e
 
+    # an error column in units that cannot be converted to the data's is not an error of
+    # the data (e.g. ASSUM1-ERR in MB): drop it together with its label
+    dropped = [l for l, e in zip(data_error_columns, xs_err) if e is None]
+    error_columns = [l for l, e in zip(data_error_columns, xs_err) if e is not None]
+    xs_err = [e for e in xs_err if e is not None]
+    if dropped:
+        warnings.warn(
+            f"Subentry {subentry}: error columns {dropped} cannot be converted to the"
+            " units of the data and are not used"
+        )
+
     N = data_set.numrows()
-    n_err_cols = len(xs_err)
-    data_err = np.zeros((n_err_cols, N))
+    data_err = np.zeros((len(xs_err), N))
     data = np.zeros((7, N))
 
     data[:, :] = [
@@ -708,13 +696,13 @@ def parse_angular_distribution(
     if vocal:
         if len(xs_err) == 0 or np.all([np.allclose(d, 0) for d in xs_err]):
             print(f"Warning: subentry {subentry} has no reported data errors")
-            xs_err = np.zeros((n_err_cols, N))
 
-    data_err[:, :] = np.nan_to_num(xs_err)
+    if xs_err:
+        data_err[:, :] = np.nan_to_num(xs_err)
 
     return (
         data,
         data_err,
-        data_error_columns,
+        error_columns,
         (angle_units, Einc_units, Ex_units, xs_units),
     )
