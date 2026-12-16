@@ -1,5 +1,6 @@
 import warnings
 from collections import defaultdict
+from dataclasses import asdict, dataclass
 from functools import reduce
 
 import numpy as np
@@ -140,6 +141,7 @@ def parse_data_errors(data_set, labels, xs, xs_units, match_units):
     the column's units are not among ``match_units`` (x4i3 then reads nothing), e.g. an
     ``ASSUM1-ERR`` in MB beside angular data in MB/SR: it is not an error of the values.
     The caller decides what a None means; the list stays aligned with ``labels``.
+    A blank cell of an error column is NaN (unknown); a stated 0 stays 0.
 
     A label may legitimately repeat: some subentries carry two DATA-ERR columns, one in
     per-cent and one in absolute units, each mostly null, which together make up the
@@ -165,7 +167,8 @@ def parse_data_errors(data_set, labels, xs, xs_units, match_units):
             errs.append(None)
             continue
 
-        err_data = np.nan_to_num(np.array(err[2:], dtype=np.float64))
+        # a blank cell is an unknown error: NaN, not zero
+        err_data = np.array(err[2:], dtype=np.float64)
         if "PER-CENT" in err_units:
             err_data *= xs / 100
         elif err_units != xs_units:
@@ -300,8 +303,8 @@ def parse_ex_energy(data_set):
     Ex_err = reduce(condenseColumn, [c.getError(data_set) for c in energyExParserList])
     missing_Ex_err = np.all([a is None for a in Ex_err[2:]])
     if missing_Ex_err:
-        Ex_err = np.zeros_like(Ex)
-        return Ex, Ex_err, Ex_units
+        # an excitation energy without an error column: its error is unknown
+        return Ex, np.full_like(Ex, np.nan), Ex_units
 
     if Ex_err[1] != Ex_units:
         raise ValueError(
@@ -335,16 +338,7 @@ def parse_angle(data_set):
         angle[2:],
         dtype=np.float64,
     )
-    angle_err = reduce(condenseColumn, [c.getError(data_set) for c in angleParserList])
-    missing_err = np.all([a is None for a in angle_err[2:]])
-    if not missing_err:
-        if angle_err[1] != "degrees":
-            raise ValueError(f"Cannot parse angle error in units of {angle_err[1]}")
-    angle_err = np.array(
-        angle_err[2:],
-        dtype=np.float64,
-    )
-    return angle, angle_err, units
+    return angle, angle_x_err(data_set), units
 
 
 #: incident energies per nucleon (inverse kinematics), to MeV per nucleon; x4i3's energy units do not include them
@@ -356,11 +350,38 @@ PER_NUCLEON_ENERGY_UNITS = {
     "GEV/U": 1e3,
 }
 _INC_ENERGY_LABELS = ["EN" + s for s in variableSuffix]
+
+#: full-width resolution suffixes of the incident energy. x4i3's resolutionFWSuffix also has
+#: -RES, but EN-RES is the resonance energy (EXFOR Dictionary 24), not a resolution: it is
+#: never read as an error of the incident energy.
+_INC_ENERGY_FW_SUFFIX = [s for s in resolutionFWSuffix if s != "-RES"]
 _INC_ENERGY_ERROR_LABELS = (
     [("EN" + s, 1.0) for s in errorSuffix]
-    + [("EN" + s, 0.5) for s in resolutionFWSuffix]
+    + [("EN" + s, 0.5) for s in _INC_ENERGY_FW_SUFFIX]
     + [("EN" + s, 1.0) for s in resolutionHWSuffix]
 )
+
+
+def _without_en_res(pair):
+    """An x4i3 incident-energy column pair whose error parser no longer matches EN-RES."""
+    err = getattr(pair, "column2Parser", None)
+    if err is None or "EN-RES" not in (err.match_labels or []):
+        return pair
+    if type(pair) is not X4IndependentColumnPair:
+        raise NotImplementedError(f"EN-RES in an x4i3 {type(pair).__name__}")
+    return X4IndependentColumnPair(
+        pair.column1Parser,
+        X4ColumnParser(
+            match_labels=[l for l in err.match_labels if l != "EN-RES"],
+            match_units=err.match_units,
+            scale_factor=err.scale_factor,
+            off_set=err.off_set,
+        ),
+    )
+
+
+#: x4i3's incidentEnergyParserList without EN-RES as an incident-energy resolution
+_incident_energy_parsers = [_without_en_res(p) for p in incidentEnergyParserList]
 
 
 def _reaction_members(data_set):
@@ -476,7 +497,7 @@ def _column(data_set, i, scale=1.0):
 def _per_nucleon_error(data_set, labels, units, value, A_proj):
     """The incident-energy error column(s) for a per-nucleon value, converted to MeV per nucleon: per-nucleon units
     scale directly, PER-CENT is relative to the value, and a total-energy unit (MEV, KEV, ...) is divided by the
-    projectile's mass number. -RSL/-RES (full width) is halved. NaN if no error column.
+    projectile's mass number. -RSL/-RSL-FW (full width) is halved. NaN if no error column.
     """
     for label, width_factor in _INC_ENERGY_ERROR_LABELS:
         if label not in labels:
@@ -505,7 +526,7 @@ def _parse_inc_energy_per_nucleon(data_set):
 
     The value is EN (or EN-MEAN, EN-APRX, ...); if several such columns are per nucleon, EN is used and any other
     ambiguity is an error. With only EN-MIN and EN-MAX, the value is their midpoint and the error their half-width.
-    Errors come from EN-ERR, EN-RSL/EN-RES (halved) or EN-RSL-HW in per-nucleon units, PER-CENT or a total-energy unit
+    Errors come from EN-ERR, EN-RSL/EN-RSL-FW (halved) or EN-RSL-HW (never EN-RES, the resonance energy) in per-nucleon units, PER-CENT or a total-energy unit
     (divided by the projectile's mass number)."""
     labels = list(data_set.labels)
     units = [str(u).upper() for u in data_set.units]
@@ -564,7 +585,7 @@ def parse_inc_energy(data_set):
     if per_nucleon is not None:
         return per_nucleon
     Einc_lab = reduce(
-        condenseColumn, [c.getValue(data_set) for c in incidentEnergyParserList]
+        condenseColumn, [c.getValue(data_set) for c in _incident_energy_parsers]
     )
 
     Einc_units = Einc_lab[1]
@@ -577,7 +598,7 @@ def parse_inc_energy(data_set):
     )
 
     Einc_lab_err = reduce(
-        condenseColumn, [c.getError(data_set) for c in incidentEnergyParserList]
+        condenseColumn, [c.getError(data_set) for c in _incident_energy_parsers]
     )
     missing_err = np.all([a is None for a in Einc_lab_err[2:]])
     if not missing_err:
@@ -634,7 +655,7 @@ def parse_energy_distribution(
         raise new_exception from e
 
     if vocal:
-        if len(xs_err) == 0 or np.all([np.allclose(d, 0) for d in xs_err]):
+        if len(xs_err) == 0 or np.all([np.all(~(np.asarray(d) > 0)) for d in xs_err]):
             print(f"Warning: subentry {subentry} has no reported data errors")
 
     return (
@@ -643,7 +664,7 @@ def parse_energy_distribution(
         Ex,
         Ex_err,
         xs,
-        np.nan_to_num(np.array(xs_err)),
+        np.array(xs_err, dtype=np.float64).reshape(len(xs_err), len(xs)),
         data_error_columns,
         (Einc_units, Ex_units, xs_units),
     )
@@ -701,22 +722,25 @@ def parse_angular_distribution(
     data_err = np.zeros((len(xs_err), N))
     data = np.zeros((7, N))
 
+    # Unknown errors stay NaN. Without an excitation energy (e.g. elastic data) the level
+    # is taken as Ex = 0 exactly, so its error is 0 by convention, not an unknown.
+    no_Ex = np.isnan(Ex)
     data[:, :] = [
         Einc_lab,
-        np.nan_to_num(Einc_lab_err),
-        np.nan_to_num(Ex),
-        np.nan_to_num(Ex_err),
+        Einc_lab_err,
+        np.where(no_Ex, 0.0, Ex),
+        np.where(no_Ex, 0.0, Ex_err),
         angle,
-        np.nan_to_num(angle_err),
+        angle_err,
         xs,
     ]
 
     if vocal:
-        if len(xs_err) == 0 or np.all([np.allclose(d, 0) for d in xs_err]):
+        if len(xs_err) == 0 or np.all([np.all(~(np.asarray(d) > 0)) for d in xs_err]):
             print(f"Warning: subentry {subentry} has no reported data errors")
 
     if xs_err:
-        data_err[:, :] = np.nan_to_num(xs_err)
+        data_err[:, :] = xs_err
 
     return (
         data,
@@ -724,3 +748,457 @@ def parse_angular_distribution(
         error_columns,
         (angle_units, Einc_units, Ex_units, xs_units),
     )
+
+
+# ----------------------------------------------------------------------------------------
+# Per-point uncertainty and resolution of the angle and of the incident energy
+# ----------------------------------------------------------------------------------------
+#
+# Headings and their meaning, from EXFOR Dictionary 24 (data headings; the IAEA-NDS
+# exfor_dictionary conversion, latest.json; x4i3's dict24.txt is an abbreviated copy):
+#
+#   ANG-ERR     Angle error                        -> uncertainty
+#   ANG-ERR-D   Digitizing error of angle          -> uncertainty
+#   ANG-RSL     Angular resolution                 -> resolution, width not defined
+#   ANG-RSL-FW  Angular resolution (full width)    -> resolution, FW
+#   ANG-RSL-HW  Angular resolution (half width)    -> resolution, HW
+#   COS-ERR     Cosine error                       -> uncertainty (of the cosine)
+#   COS-ERR-D   Digitizing error of cosine         -> uncertainty (of the cosine)
+#   COS-RSL     Cosine angular resolution          -> resolution, width not defined
+#   EN-ERR      Uncertainty in incident projectile energy           -> uncertainty
+#   EN-ERR-DIG  Digitizing error of incident particle energy        -> uncertainty
+#   EN-RSL      Incident projectile energy resolution (Unspecified) -> resolution
+#   EN-RSL-FW   Incident projectile energy resolution (Full width)  -> resolution, FW
+#   EN-RSL-HW   Incident projectile energy resolution (Half width)  -> resolution, HW
+#
+# Dictionary 24 has no -CM form of these headings: they belong to the frame of the angle
+# column they qualify (ANG / COS: laboratory, ANG-CM / COS-CM: centre of mass). A -CM
+# form, if met, is read in the CM frame. EN-RES is the *resonance energy*, not a
+# resolution (x4i3 reads it as one; it is not read here, nor in Einc_err / x_err). E-ERR, E-RSL, ... qualify the
+# energy E of the outgoing particle, not the incident energy, and are not read here.
+# Numbered headings (ANG1-ERR, EN-ERR1, EN-RSL-HW1, ...) are defined in the BIB of their
+# entry and are not read either.
+
+#: angle units (EXFOR Dictionary 25: ADEG degrees, AMIN minutes of arc, ARAD radians;
+#: RAD as x4i3 reads it), to degrees
+ANGLE_UNITS_DEG = {
+    "ADEG": 1.0,
+    "AMIN": 1.0 / 60.0,
+    "ARAD": 180.0 / np.pi,
+    "RAD": 180.0 / np.pi,
+}
+#: energy units to MeV (x4i3's, plus MICRO-EV; not "K", a temperature)
+ENERGY_UNITS_MEV = {
+    "GEV": 1e3,
+    "MEV": 1.0,
+    "KEV": 1e-3,
+    "EV": 1e-6,
+    "MILLI-EV": 1e-9,
+    "MICRO-EV": 1e-12,
+}
+#: time-of-flight resolution units (time per flight-path length), to s/m
+TIME_PER_LENGTH_UNITS = {"NSEC/M": 1e-9, "MICROSEC/M": 1e-6, "MSEC/M": 1e-3}
+#: rest energies (MeV) of the nucleons; another beam is taken as A atomic mass units
+_NEUTRON_MASS, _PROTON_MASS, _AMU = 939.56542, 938.27209, 931.49410
+_C = 299792458.0  # m/s
+
+ANGLE_ERR_HEADINGS = ("ANG-ERR", "ANG-ERR-D", "COS-ERR", "COS-ERR-D")
+ANGLE_RESOLUTION_HEADINGS = {
+    "ANG-RSL-FW": "FW",
+    "ANG-RSL-HW": "HW",
+    "ANG-RSL": "unspecified",
+    "COS-RSL": "unspecified",
+}
+ENERGY_ERR_HEADINGS = ("EN-ERR", "EN-ERR-DIG")
+ENERGY_RESOLUTION_HEADINGS = {
+    "EN-RSL-FW": "FW",
+    "EN-RSL-HW": "HW",
+    "EN-RSL": "unspecified",
+}
+#: the per-point uncertainty fields of a Distribution, in this order
+POINT_UNCERTAINTY_FIELDS = (
+    "angle_err",
+    "angle_resolution",
+    "energy_err",
+    "energy_resolution",
+)
+
+
+@dataclass(frozen=True)
+class UncertaintySource:
+    r"""Where a per-point uncertainty or resolution came from.
+
+    origin: ``"column"`` (a DATA column), ``"COMMON"`` (a COMMON value, the same for
+        every point), ``"column+COMMON"`` (both), ``"data set"`` (read from the data
+        set, but whether from COMMON or DATA is not known: the parse was not given the
+        number of COMMON columns), or ``"none"`` (no such heading: the values are NaN).
+    labels: the EXFOR headings read, in column order.
+    frame: ``"LAB"`` or ``"CM"`` for an angle (the frame of the ANG or ANG-CM column it
+        belongs to); ``"LAB"`` for the incident energy; None when there is no such heading.
+    convention: for a resolution, the width as the heading defines it: ``"FW"`` (full
+        width), ``"HW"`` (half width) or ``"unspecified"`` (ANG-RSL, EN-RSL); None for
+        an uncertainty.
+    units: units of the values (``"degrees"``, ``"MeV"``, ``"MEV/A"``).
+    """
+
+    origin: str = "none"
+    labels: tuple = ()
+    frame: str = None
+    convention: str = None
+    units: str = None
+
+    def to_dict(self):
+        return {**asdict(self), "labels": list(self.labels)}
+
+    @classmethod
+    def from_dict(cls, d):
+        return cls(**{**d, "labels": tuple(d.get("labels") or ())})
+
+
+NO_SOURCE = UncertaintySource()
+
+
+def count_common_columns(entry_data, subentry, pointer=None):
+    r"""The number of COMMON columns (entry 001 COMMON, then the subentry's COMMON) at
+    the start of the x4i3 data set of ``subentry`` / ``pointer``: x4i3 puts them before
+    the DATA columns and drops the columns of other pointers, as done here. None if it
+    cannot be told."""
+    n = 0
+    try:
+        for key in (subentry[:-3] + "001", subentry):
+            sub = entry_data[key] if key in entry_data.keys() else None
+            if sub is None or "COMMON" not in sub.keys():
+                continue
+            c = sub["COMMON"]
+            other = []
+            for p in [x for x in c.pointers.keys() if x != pointer]:
+                other += c.pointers[p]
+            n += sum(1 for i in range(c.numcols) if c.pointers == {} or i not in other)
+    except Exception:
+        return None
+    return n
+
+
+def _origin(columns, n_common_columns):
+    """'column' / 'COMMON' / 'column+COMMON' / 'data set' for the column indices used."""
+    if not columns:
+        return "none"
+    if n_common_columns is None:
+        return "data set"
+    kinds = {"COMMON" if i < n_common_columns else "column" for i in columns}
+    return "column+COMMON" if len(kinds) == 2 else kinds.pop()
+
+
+def _raw_column(data_set, i):
+    return np.array(
+        [np.nan if r[i] is None else r[i] for r in data_set.data], dtype=np.float64
+    )
+
+
+def _quadrature(arrays):
+    """Per point, the quadrature sum of the arrays that are given there (NaN where none is)."""
+    a = np.array(arrays, dtype=np.float64)
+    given = np.isfinite(a)
+    out = np.sqrt(np.sum(np.where(given, a, 0.0) ** 2, axis=0))
+    out[~given.any(axis=0)] = np.nan
+    return out
+
+
+def _angle_value_column(data_set):
+    """(label, angle in degrees) of the angle column x4i3 reads (parse_angle), or None."""
+    angle = reduce(condenseColumn, [c.getValue(data_set) for c in angleParserList])
+    if angle[0] is None:
+        return None
+    return angle[0], np.array(angle[2:], dtype=np.float64)
+
+
+def _angle_column_in_degrees(data_set, i, label, angle_label, angle_deg):
+    """An angle-uncertainty column (ANG-*, COS-*) in degrees; raises on units it cannot convert."""
+    u = str(data_set.units[i]).upper()
+    v = _raw_column(data_set, i)
+    if label.startswith("COS"):
+        # an uncertainty of the cosine mu, propagated to the angle: dtheta = dmu / sin(theta)
+        if not angle_label.startswith("COS"):
+            raise ValueError(f"{label} given with an angle column {angle_label}")
+        if u in ("NO-DIM",):
+            dmu = v
+        elif u == "PER-CENT":
+            dmu = np.abs(np.cos(np.radians(angle_deg))) * v / 100.0
+        else:
+            raise ValueError(f"Cannot parse {label} in units of {u}")
+        sin = np.abs(np.sin(np.radians(angle_deg)))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            # at 0 and 180 degrees, 1 - |cos| = theta^2 / 2 to second order
+            return np.degrees(
+                np.where(sin > 1e-12, np.abs(dmu) / sin, np.sqrt(2 * np.abs(dmu)))
+            )
+    if u in ANGLE_UNITS_DEG:
+        return np.abs(v) * ANGLE_UNITS_DEG[u]
+    if u == "PER-CENT":
+        return np.abs(angle_deg) * np.abs(v) / 100.0
+    raise ValueError(f"Cannot parse {label} in units of {u}")
+
+
+def _heading_columns(data_set, headings):
+    """[(column index, base heading, frame override)] of the columns whose label is one of
+    ``headings`` or its -CM form, in column order."""
+    out = []
+    for i, label in enumerate(data_set.labels):
+        if label in headings:
+            out.append((i, label, None))
+        elif label.endswith("-CM") and label[:-3] in headings:
+            out.append((i, label[:-3], "CM"))
+    return out
+
+
+def _angle_columns(data_set):
+    """(angle label, angle in degrees, frame, [(column, base heading, frame, degrees)])
+    for the angle-uncertainty and -resolution columns of a data set; None if it has no
+    angle column."""
+    value = _angle_value_column(data_set)
+    if value is None:
+        return None
+    angle_label, angle_deg = value
+    frame = "CM" if angle_label.endswith("-CM") else "LAB"
+    columns = [
+        (
+            i,
+            base,
+            f or frame,
+            _angle_column_in_degrees(data_set, i, base, angle_label, angle_deg),
+        )
+        for i, base, f in _heading_columns(
+            data_set, ANGLE_ERR_HEADINGS + tuple(ANGLE_RESOLUTION_HEADINGS)
+        )
+    ]
+    return angle_label, angle_deg, frame, columns
+
+
+def angle_x_err(data_set):
+    r"""``x_err`` of an angular distribution, in degrees: per point, the stated angle
+    error (ANG-ERR, or COS-ERR propagated to the angle), else the half width of the
+    angular resolution (ANG-RSL-HW; half of ANG-RSL-FW, ANG-RSL or COS-RSL), else NaN.
+
+    This is the rule exfor_tools has always used through x4i3, now read from the same
+    columns as parse_angle_uncertainty. Unlike x4i3 it converts a cosine error to an
+    angle (x4i3 took its arccosine) and reads AMIN / ARAD columns (x4i3 ignored them).
+    The digitizing error ANG-ERR-D is not part of it, as before; it is in angle_err.
+    """
+    n = data_set.numrows()
+    x_err = np.full(n, np.nan)
+    cols = _angle_columns(data_set)
+    if cols is None:
+        return x_err
+    order = [(("ANG-ERR", "COS-ERR"), 1.0), (("ANG-RSL-HW",), 1.0)] + [
+        (("ANG-RSL-FW", "ANG-RSL", "COS-RSL"), 0.5)
+    ]
+    for bases, factor in order:
+        for _, base, _, deg in cols[3]:
+            if base in bases:
+                x_err = np.where(np.isfinite(x_err), x_err, factor * deg)
+    return x_err
+
+
+def parse_angle_uncertainty(data_set, n_common_columns=None):
+    r"""The per-point uncertainty and resolution of the angle, in degrees.
+
+    Returns ``{"angle_err": (array, UncertaintySource), "angle_resolution": (array,
+    UncertaintySource)}``, arrays aligned with the rows of the data set, NaN where a
+    point has no value (or the data set no such heading).
+
+    - angle_err: ANG-ERR and ANG-ERR-D (the digitizing error), or COS-ERR / COS-ERR-D
+      propagated to the angle; several of them are added in quadrature per point.
+    - angle_resolution: ANG-RSL-FW, ANG-RSL-HW or ANG-RSL (or COS-RSL propagated to the
+      angle), as given: its ``convention`` says whether it is a full or a half width. If a data set has several, the first in column order is
+      used and a warning is given.
+
+    The frame is that of the angle column (ANG / COS: LAB; ANG-CM / COS-CM: CM). Units
+    ADEG and RAD (and PER-CENT of the angle) are converted; other units raise a
+    ValueError. ``n_common_columns`` (count_common_columns) lets the origin say COMMON
+    or column.
+    """
+    n = data_set.numrows()
+    out = {
+        "angle_err": (np.full(n, np.nan), NO_SOURCE),
+        "angle_resolution": (np.full(n, np.nan), NO_SOURCE),
+    }
+    cols = _angle_columns(data_set)
+    if cols is None:
+        return out
+    err_cols = [c for c in cols[3] if c[1] in ANGLE_ERR_HEADINGS]
+    rsl_cols = [c for c in cols[3] if c[1] in ANGLE_RESOLUTION_HEADINGS]
+
+    if err_cols:
+        frames = {f for _, _, f, _ in err_cols}
+        if len(frames) > 1:
+            raise ValueError(
+                "Angle uncertainty columns in both frames: "
+                f"{[data_set.labels[c[0]] for c in err_cols]}"
+            )
+        out["angle_err"] = (
+            _quadrature([deg for _, _, _, deg in err_cols]),
+            UncertaintySource(
+                origin=_origin([c[0] for c in err_cols], n_common_columns),
+                labels=tuple(data_set.labels[c[0]] for c in err_cols),
+                frame=frames.pop(),
+                units="degrees",
+            ),
+        )
+
+    if rsl_cols:
+        if len(rsl_cols) > 1:
+            warnings.warn(
+                f"Several angular resolution columns {[data_set.labels[c[0]] for c in rsl_cols]};"
+                f" using {data_set.labels[rsl_cols[0][0]]}"
+            )
+        i, base, f, deg = rsl_cols[0]
+        out["angle_resolution"] = (
+            deg,
+            UncertaintySource(
+                origin=_origin([i], n_common_columns),
+                labels=(data_set.labels[i],),
+                frame=f,
+                convention=ANGLE_RESOLUTION_HEADINGS[base],
+                units="degrees",
+            ),
+        )
+    return out
+
+
+def _beam_A(data_set):
+    beam = parse_beam(data_set)
+    if beam is None or not beam[0]:
+        return None
+    return beam[0]
+
+
+def _energy_column(data_set, i, label, value, units_out):
+    """An incident-energy uncertainty column in the units of the parsed energy (MeV or MeV
+    per nucleon, see parse_inc_energy); raises on units it cannot convert."""
+    u = str(data_set.units[i]).upper()
+    v = np.abs(_raw_column(data_set, i))
+    if u == "PER-CENT":
+        return np.abs(value) * v / 100.0
+    if u in TIME_PER_LENGTH_UNITS:
+        return _tof_to_energy(
+            data_set, label, v * TIME_PER_LENGTH_UNITS[u], value, units_out
+        )
+    if u in ENERGY_UNITS_MEV:
+        mev = v * ENERGY_UNITS_MEV[u]
+        if units_out == "MEV/A":
+            A = _beam_A(data_set)
+            if A is None:
+                raise ValueError(
+                    f"{label} in {u} for an energy per nucleon, but the beam's mass number is unknown"
+                )
+            return mev / A
+        return mev
+    if u in PER_NUCLEON_ENERGY_UNITS:
+        per_nucleon = v * PER_NUCLEON_ENERGY_UNITS[u]
+        if units_out == "MEV/A":
+            return per_nucleon
+        A = _beam_A(data_set)
+        if A is None:
+            raise ValueError(
+                f"{label} in {u} for a total energy, but the beam's mass number is unknown"
+            )
+        return per_nucleon * A
+    raise ValueError(f"Cannot parse {label} in units of {u}")
+
+
+def _tof_to_energy(data_set, label, dtau, value, units_out):
+    """A time-of-flight resolution dtau (seconds per metre of flight path) as an energy
+    width at kinetic energy ``value``: with tau = t / L = 1 / v,
+    dE = m c^2 gamma^3 beta^3 c dtau (relativistic; per nucleon for MEV/A)."""
+    beam = parse_beam(data_set)
+    if beam is None or not beam[0]:
+        raise ValueError(f"{label} in time per length, but the beam is unknown")
+    A, Z = beam
+    mass = (
+        _NEUTRON_MASS
+        if (A, Z) == (1, 0)
+        else _PROTON_MASS if (A, Z) == (1, 1) else A * _AMU
+    )
+    if units_out == "MEV/A":
+        mass = mass / A
+    gamma = 1.0 + np.abs(value) / mass
+    beta = np.sqrt(1.0 - 1.0 / gamma**2)
+    return mass * gamma**3 * beta**3 * _C * dtau
+
+
+def parse_energy_uncertainty(data_set, n_common_columns=None):
+    r"""The per-point uncertainty and resolution of the incident energy, in the units of
+    parse_inc_energy (MeV, or MeV per nucleon: ``"MEV/A"``).
+
+    Returns ``{"energy_err": (array, UncertaintySource), "energy_resolution": (array,
+    UncertaintySource)}``, arrays aligned with the rows of the data set, NaN where a
+    point has no value (or the data set no such heading).
+
+    - energy_err: EN-ERR and EN-ERR-DIG (the digitizing error), in quadrature per point.
+    - energy_resolution: EN-RSL-FW, EN-RSL-HW or EN-RSL, as given; its ``convention``
+      says FW, HW or unspecified (EN-RSL). Several: the first, with a warning.
+
+    The frame is the laboratory (EN). PER-CENT is relative to the energy; energy units
+    (MICRO-EV ... GEV) and per-nucleon units (MEV/A, ...) are converted, with the beam's
+    mass number (parse_beam) between total and per-nucleon energies; a time-of-flight
+    resolution (NSEC/M, MICROSEC/M, MSEC/M: time per metre of flight path) becomes the
+    energy width at each point's energy (relativistic, for the beam's mass); other units
+    raise a ValueError. ``n_common_columns`` (count_common_columns) lets the origin say COMMON
+    or column.
+    """
+    n = data_set.numrows()
+    out = {
+        "energy_err": (np.full(n, np.nan), NO_SOURCE),
+        "energy_resolution": (np.full(n, np.nan), NO_SOURCE),
+    }
+    err_cols = _heading_columns(data_set, ENERGY_ERR_HEADINGS)
+    rsl_cols = _heading_columns(data_set, tuple(ENERGY_RESOLUTION_HEADINGS))
+    for i, base, f in err_cols + rsl_cols:
+        if f == "CM":
+            raise NotImplementedError(
+                f"Incident energy {data_set.labels[i]} in the CM frame"
+            )
+    if not err_cols and not rsl_cols:
+        return out
+    value, _, units_out = parse_inc_energy(data_set)
+    if err_cols:
+        out["energy_err"] = (
+            _quadrature(
+                [
+                    _energy_column(data_set, i, b, value, units_out)
+                    for i, b, _ in err_cols
+                ]
+            ),
+            UncertaintySource(
+                origin=_origin([i for i, _, _ in err_cols], n_common_columns),
+                labels=tuple(data_set.labels[i] for i, _, _ in err_cols),
+                frame="LAB",
+                units=units_out,
+            ),
+        )
+    if rsl_cols:
+        if len(rsl_cols) > 1:
+            warnings.warn(
+                f"Several incident-energy resolution columns {[data_set.labels[i] for i, _, _ in rsl_cols]};"
+                f" using {data_set.labels[rsl_cols[0][0]]}"
+            )
+        i, base, _ = rsl_cols[0]
+        out["energy_resolution"] = (
+            _energy_column(data_set, i, base, value, units_out),
+            UncertaintySource(
+                origin=_origin([i], n_common_columns),
+                labels=(data_set.labels[i],),
+                frame="LAB",
+                convention=ENERGY_RESOLUTION_HEADINGS[base],
+                units=units_out,
+            ),
+        )
+    return out
+
+
+def parse_point_uncertainties(data_set, n_common_columns=None):
+    r"""parse_angle_uncertainty and parse_energy_uncertainty together: ``{field: (array,
+    UncertaintySource)}`` for every field of POINT_UNCERTAINTY_FIELDS."""
+    out = parse_angle_uncertainty(data_set, n_common_columns)
+    out.update(parse_energy_uncertainty(data_set, n_common_columns))
+    return out
