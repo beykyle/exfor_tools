@@ -2,6 +2,8 @@ r"""
 Library tools for interactively curating data sets from EXFOR
 """
 
+import warnings
+
 import numpy as np
 from matplotlib import pyplot as plt
 
@@ -241,13 +243,15 @@ class MultiQuantityReactionData:
         Should be called again after any failed parses are handled.
         """
         # handle duplicates between absolute and ratio to Rutherford
-        # keeping only ratio
+        # keeping only ratio; what is removed, and why, is kept in removed_duplicates
+        self.removed_duplicates = []
         if set(["dXS/dA", "dXS/dRuth"]).issubset(set(self.quantities)):
             remove_duplicates(
                 *self.reaction.target,
                 self.data["dXS/dRuth"].entries,
                 self.data["dXS/dA"].entries,
                 vocal=self.vocal,
+                removed=self.removed_duplicates,
             )
 
         self.data_by_entry = self.cross_reference_entries()
@@ -294,28 +298,118 @@ class MultiQuantityReactionData:
         return n_data_pts, n_measurements
 
 
-def remove_duplicates(A, Z, entries_ppr, entries_pp, vocal=False):
-    """remove subentries for (p,p) absolute cross sections if the Rutherford ratio is also reported"""
+#: angles closer than this (degrees) are the same angle
+DUPLICATE_ANGLE_TOL = 0.05
+#: share of an absolute set's angles that must be in the ratio set for a duplicate
+DUPLICATE_MIN_OVERLAP = 0.8
+#: largest relative spread of (absolute / ratio) * sin^4(theta / 2) for a duplicate
+DUPLICATE_VALUE_RTOL = 0.05
+#: matched angles needed to compare values (sets from different subentries)
+DUPLICATE_MIN_MATCHED = 3
+
+
+def duplicate_reason(absolute, ratio):
+    r"""Why the absolute angular distribution ``absolute`` (dXS/dA) duplicates the ratio
+    to Rutherford ``ratio`` (dXS/dRuth) of the same entry, or None if it does not.
+
+    Both must have the same incident energy, excitation energy and angle frame, and at
+    least DUPLICATE_MIN_OVERLAP of the absolute set's angles must be angles of the ratio
+    set (within DUPLICATE_ANGLE_TOL). Then they are duplicates if they come from the
+    same subentry, or, from different subentries, if they share at least
+    DUPLICATE_MIN_MATCHED angles at which absolute / ratio is the Rutherford cross
+    section: proportional to 1 / sin^4(theta / 2) within DUPLICATE_VALUE_RTOL.
+    """
+    if not np.isclose(absolute.Einc, ratio.Einc, rtol=1e-6, atol=1e-9):
+        return None
+    if not np.isclose(absolute.Ex, ratio.Ex, rtol=1e-6, atol=1e-9):
+        return None
+    if absolute.x_units != ratio.x_units or absolute.rows == 0 or ratio.rows == 0:
+        return None
+    # pair each absolute point with the closest unused ratio point within the
+    # tolerance; repeated angles pair in order
+    j = np.zeros(absolute.rows, dtype=int)
+    matched = np.zeros(absolute.rows, dtype=bool)
+    used = np.zeros(ratio.rows, dtype=bool)
+    for i, angle in enumerate(absolute.x):
+        d = np.where(used, np.inf, np.abs(ratio.x - angle))
+        k = int(np.argmin(d))
+        if d[k] <= DUPLICATE_ANGLE_TOL:
+            j[i], matched[i], used[k] = k, True, True
+    if matched.sum() < DUPLICATE_MIN_OVERLAP * absolute.rows:
+        return None
+    if absolute.subentry == ratio.subentry:
+        return f"same subentry, energy and angles as dXS/dRuth {ratio.subentry}"
+    if matched.sum() < DUPLICATE_MIN_MATCHED:
+        return None
+    theta = np.radians(absolute.x[matched])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        c = absolute.y[matched] / ratio.y[j[matched]] * np.sin(theta / 2) ** 4
+    c = c[np.isfinite(c) & (c > 0)]
+    if len(c) < DUPLICATE_MIN_MATCHED:
+        return None
+    if np.max(np.abs(c / np.median(c) - 1)) > DUPLICATE_VALUE_RTOL:
+        return None
+    return (
+        f"same energy and angles as dXS/dRuth {ratio.subentry}, values in the ratio of"
+        " the Rutherford cross section"
+    )
+
+
+def remove_duplicates(A, Z, entries_ppr, entries_pp, vocal=False, removed=None):
+    """Remove absolute cross sections (dXS/dA) that duplicate a ratio to Rutherford
+    (dXS/dRuth) of the same entry, keeping the ratio. A measurement is removed only
+    if :func:`duplicate_reason` finds a ratio set it duplicates: the same energy and
+    angles, from the same subentry or with values in the ratio of the Rutherford cross
+    section. An entry left without measurements is removed.
+
+    Nothing is dropped silently: every removal is appended to ``removed`` (a list, if
+    given) as a dict (entry, subentry, Einc, Ex, rows, duplicate_of, reason), and a
+    warning per entry gives the count. Returns (entries_ppr, entries_pp).
+    """
+    if removed is None:
+        removed = []
     all_dup = []
-    for kr, vr in entries_ppr.items():
-        for k, v in entries_pp.items():
-            if kr == k:
-                Eratio = [er.Einc for er in vr.measurements]
-                nm = [e for e in v.measurements if e.Einc not in Eratio]
-                if nm != v.measurements:
-                    if vocal:
-                        print(
-                            f"({A},{Z}): found duplicates between (p,p) absolute and ratio to Rutherford in {k}"
-                        )
-                        print([x.Einc for x in v.measurements])
-                        print([x.Einc for x in vr.measurements])
+    for k, v in entries_pp.items():
+        vr = entries_ppr.get(k)
+        if vr is None:
+            continue
+        keep = []
+        n_removed = 0
+        for m in v.measurements:
+            for r in vr.measurements:
+                reason = duplicate_reason(m, r)
+                if reason is not None:
+                    break
+            if reason is None:
+                keep.append(m)
+                continue
+            n_removed += 1
+            removed.append(
+                {
+                    "entry": k,
+                    "subentry": m.subentry,
+                    "Einc": float(m.Einc),
+                    "Ex": float(m.Ex),
+                    "rows": int(m.rows),
+                    "duplicate_of": r.subentry,
+                    "reason": reason,
+                }
+            )
+            if vocal:
+                print(
+                    f"({A},{Z}): removed dXS/dA {m.subentry} at {m.Einc} {m.Einc_units}:"
+                    f" {reason}"
+                )
+        if n_removed:
+            warnings.warn(
+                f"({A},{Z}) entry {k}: removed {n_removed} of {len(v.measurements)} dXS/dA"
+                " measurements that duplicate its dXS/dRuth data"
+            )
+            v.measurements = keep
+            if not keep:
+                all_dup.append(k)
 
-                    # replace (p,p) absolute with only non-duplicate measurements
-                    v.measurements = nm
-                    if nm == []:
-                        all_dup.append(k)
-
-    # in cases where all (p,p) absolute measurements are duplicates, remove whole entry
+    # an entry whose every absolute measurement is a duplicate is removed
     for k in all_dup:
         del entries_pp[k]
 
