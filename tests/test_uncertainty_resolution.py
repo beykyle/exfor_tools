@@ -289,6 +289,32 @@ def test_en_rsl_not_resonance_energy():
     assert parse_energy_uncertainty(ds, n)["energy_resolution"][1].source == "none"
 
 
+def test_en_res_not_incident_energy_error():
+    # 14160002: n-p elastic, COMMON EN and EN-RES (resonance energy, Dictionary 24) in MEV.
+    # x4i3 reads EN-RES as a full-width resolution, which v1.4 halved into Einc_err.
+    from x4i3.exfor_column_parsing import condenseColumn, incidentEnergyParserList
+    from functools import reduce
+
+    ds, n = _ds("14160002")
+    assert "EN-RES" in ds.labels and "EN" in ds.labels
+    x4i3_err = reduce(
+        condenseColumn, [c.getError(ds) for c in incidentEnergyParserList]
+    )[2:]
+    assert np.allclose(x4i3_err, 0.5 * _raw(ds, "EN-RES"))  # what v1.4 used
+    E, E_err, units = parse_inc_energy(ds)
+    assert np.allclose(E, _raw(ds, "EN")) and units == "MeV"
+    assert np.all(np.isnan(E_err))
+    unc = parse_energy_uncertainty(ds, n)
+    assert unc["energy_err"][1].source == "none"
+    assert unc["energy_resolution"][1].source == "none"
+    # per-nucleon path: EN-RES in MEV/A is not an error either
+    i = ds.labels.index("EN")
+    j = ds.labels.index("EN-RES")
+    ds.units[i] = "MEV/A"
+    ds.units[j] = "MEV/A"
+    assert np.all(np.isnan(parse_inc_energy(ds)[1]))
+
+
 def test_unknown_energy_units_raise():
     ds, n = _ds("10037003")
     ds.units[ds.labels.index("EN-ERR")] = "FURLONG"

@@ -350,11 +350,38 @@ PER_NUCLEON_ENERGY_UNITS = {
     "GEV/U": 1e3,
 }
 _INC_ENERGY_LABELS = ["EN" + s for s in variableSuffix]
+
+#: full-width resolution suffixes of the incident energy. x4i3's resolutionFWSuffix also has
+#: -RES, but EN-RES is the resonance energy (EXFOR Dictionary 24), not a resolution: it is
+#: never read as an error of the incident energy.
+_INC_ENERGY_FW_SUFFIX = [s for s in resolutionFWSuffix if s != "-RES"]
 _INC_ENERGY_ERROR_LABELS = (
     [("EN" + s, 1.0) for s in errorSuffix]
-    + [("EN" + s, 0.5) for s in resolutionFWSuffix]
+    + [("EN" + s, 0.5) for s in _INC_ENERGY_FW_SUFFIX]
     + [("EN" + s, 1.0) for s in resolutionHWSuffix]
 )
+
+
+def _without_en_res(pair):
+    """An x4i3 incident-energy column pair whose error parser no longer matches EN-RES."""
+    err = getattr(pair, "column2Parser", None)
+    if err is None or "EN-RES" not in (err.match_labels or []):
+        return pair
+    if type(pair) is not X4IndependentColumnPair:
+        raise NotImplementedError(f"EN-RES in an x4i3 {type(pair).__name__}")
+    return X4IndependentColumnPair(
+        pair.column1Parser,
+        X4ColumnParser(
+            match_labels=[l for l in err.match_labels if l != "EN-RES"],
+            match_units=err.match_units,
+            scale_factor=err.scale_factor,
+            off_set=err.off_set,
+        ),
+    )
+
+
+#: x4i3's incidentEnergyParserList without EN-RES as an incident-energy resolution
+_incident_energy_parsers = [_without_en_res(p) for p in incidentEnergyParserList]
 
 
 def _reaction_members(data_set):
@@ -470,7 +497,7 @@ def _column(data_set, i, scale=1.0):
 def _per_nucleon_error(data_set, labels, units, value, A_proj):
     """The incident-energy error column(s) for a per-nucleon value, converted to MeV per nucleon: per-nucleon units
     scale directly, PER-CENT is relative to the value, and a total-energy unit (MEV, KEV, ...) is divided by the
-    projectile's mass number. -RSL/-RES (full width) is halved. NaN if no error column.
+    projectile's mass number. -RSL/-RSL-FW (full width) is halved. NaN if no error column.
     """
     for label, width_factor in _INC_ENERGY_ERROR_LABELS:
         if label not in labels:
@@ -499,7 +526,7 @@ def _parse_inc_energy_per_nucleon(data_set):
 
     The value is EN (or EN-MEAN, EN-APRX, ...); if several such columns are per nucleon, EN is used and any other
     ambiguity is an error. With only EN-MIN and EN-MAX, the value is their midpoint and the error their half-width.
-    Errors come from EN-ERR, EN-RSL/EN-RES (halved) or EN-RSL-HW in per-nucleon units, PER-CENT or a total-energy unit
+    Errors come from EN-ERR, EN-RSL/EN-RSL-FW (halved) or EN-RSL-HW (never EN-RES, the resonance energy) in per-nucleon units, PER-CENT or a total-energy unit
     (divided by the projectile's mass number)."""
     labels = list(data_set.labels)
     units = [str(u).upper() for u in data_set.units]
@@ -558,7 +585,7 @@ def parse_inc_energy(data_set):
     if per_nucleon is not None:
         return per_nucleon
     Einc_lab = reduce(
-        condenseColumn, [c.getValue(data_set) for c in incidentEnergyParserList]
+        condenseColumn, [c.getValue(data_set) for c in _incident_energy_parsers]
     )
 
     Einc_units = Einc_lab[1]
@@ -571,7 +598,7 @@ def parse_inc_energy(data_set):
     )
 
     Einc_lab_err = reduce(
-        condenseColumn, [c.getError(data_set) for c in incidentEnergyParserList]
+        condenseColumn, [c.getError(data_set) for c in _incident_energy_parsers]
     )
     missing_err = np.all([a is None for a in Einc_lab_err[2:]])
     if not missing_err:
@@ -747,7 +774,7 @@ def parse_angular_distribution(
 # Dictionary 24 has no -CM form of these headings: they belong to the frame of the angle
 # column they qualify (ANG / COS: laboratory, ANG-CM / COS-CM: centre of mass). A -CM
 # form, if met, is read in the CM frame. EN-RES is the *resonance energy*, not a
-# resolution (x4i3 reads it as one; it is not read here). E-ERR, E-RSL, ... qualify the
+# resolution (x4i3 reads it as one; it is not read here, nor in Einc_err / x_err). E-ERR, E-RSL, ... qualify the
 # energy E of the outgoing particle, not the incident energy, and are not read here.
 # Numbered headings (ANG1-ERR, EN-ERR1, EN-RSL-HW1, ...) are defined in the BIB of their
 # entry and are not read either.
