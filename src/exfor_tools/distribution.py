@@ -63,12 +63,11 @@ class Distribution:
             energy; NaN where not given.
         energy_resolution (np.ndarray): incident-energy resolution of each point, as given
             (EN-RSL, EN-RSL-FW, EN-RSL-HW); NaN where not given.
-        uncertainty_sources (dict): for each of these four fields, a
-            parsing.UncertaintySource: source (column, COMMON, none), headings, frame,
-            width convention (resolutions), units. Shortcuts: angle_err_source,
-            angle_err_frame, angle_resolution_source, angle_resolution_frame,
-            angle_resolution_convention, energy_err_source, energy_resolution_source,
-            energy_resolution_convention.
+        uncertainty_sources (dict): keys "angle_err", "angle_resolution", "energy_err",
+            "energy_resolution", each a parsing.UncertaintySource with fields origin
+            (column, COMMON, column+COMMON, data set, none), labels (the headings read),
+            frame (LAB or CM), convention (FW, HW or unspecified, for resolutions) and
+            units; e.g. ``d.uncertainty_sources["angle_err"].frame``.
         x_err (np.ndarray): the error of x as exfor_tools has always read it, kept for
             compatibility; NaN where none is given. For angles (parsing.angle_x_err):
             ANG-ERR (or COS-ERR), else the half width of the resolution (ANG-RSL-HW,
@@ -130,7 +129,7 @@ class Distribution:
                 {field: array} for fields of parsing.POINT_UNCERTAINTY_FIELDS, in the
                 order of the points; a missing field is NaN (not given).
             uncertainty_sources: dict, optional
-                {field: parsing.UncertaintySource}; a missing field has no source.
+                {field: parsing.UncertaintySource}; a missing field has origin "none".
         """
         self.subentry = subentry
         self.quantity = quantity
@@ -176,30 +175,6 @@ class Distribution:
         self.uncertainty_sources = {
             field: sources.get(field, NO_SOURCE) for field in POINT_UNCERTAINTY_FIELDS
         }
-
-    # shortcuts to uncertainty_sources
-    angle_err_source = property(
-        lambda self: self.uncertainty_sources["angle_err"].source
-    )
-    angle_err_frame = property(lambda self: self.uncertainty_sources["angle_err"].frame)
-    angle_resolution_source = property(
-        lambda self: self.uncertainty_sources["angle_resolution"].source
-    )
-    angle_resolution_frame = property(
-        lambda self: self.uncertainty_sources["angle_resolution"].frame
-    )
-    angle_resolution_convention = property(
-        lambda self: self.uncertainty_sources["angle_resolution"].convention
-    )
-    energy_err_source = property(
-        lambda self: self.uncertainty_sources["energy_err"].source
-    )
-    energy_resolution_source = property(
-        lambda self: self.uncertainty_sources["energy_resolution"].source
-    )
-    energy_resolution_convention = property(
-        lambda self: self.uncertainty_sources["energy_resolution"].convention
-    )
 
     def point_uncertainty(self):
         """{field: array} of the per-point uncertainty fields."""
@@ -492,7 +467,7 @@ class Distribution:
         sources = {}
         for field in POINT_UNCERTAINTY_FIELDS:
             source = self.uncertainty_sources[field]
-            if source.source == "none":
+            if source.origin == "none":
                 continue
             a = getattr(self, field)
             if len(a) != len(self.x):

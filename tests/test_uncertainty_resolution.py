@@ -16,7 +16,9 @@ from exfor_tools import ExforEntry
 from exfor_tools.db import __EXFOR_DB__
 from exfor_tools.distribution import AngularDistribution, EnergyDistribution
 from exfor_tools.parsing import (
+    NO_SOURCE,
     POINT_UNCERTAINTY_FIELDS,
+    UncertaintySource,
     count_common_columns,
     parse_angle,
     parse_angle_uncertainty,
@@ -78,7 +80,7 @@ def test_ang_err_data_column_lab():
     ds, n = _ds("14742002")
     a, src = parse_angle_uncertainty(ds, n)["angle_err"]
     assert np.array_equal(a, _raw(ds, "ANG-ERR"))
-    assert (src.source, src.labels, src.frame, src.units) == (
+    assert (src.origin, src.labels, src.frame, src.units) == (
         "column",
         ("ANG-ERR",),
         "LAB",
@@ -91,9 +93,12 @@ def test_ang_err_common_cm():
     # 10306006: n + natSi, ANG-ERR = 2 deg in the subentry COMMON, angles ANG-CM
     (m,) = _angular("10306006")
     assert np.all(m.angle_err == 2.0) and np.all(m.x_err == 2.0)
-    assert m.angle_err_source == "COMMON" and m.angle_err_frame == "CM"
+    assert (
+        m.uncertainty_sources["angle_err"].origin == "COMMON"
+        and m.uncertainty_sources["angle_err"].frame == "CM"
+    )
     assert m.uncertainty_sources["angle_err"].labels == ("ANG-ERR",)
-    assert m.angle_resolution_source == "none"
+    assert m.uncertainty_sources["angle_resolution"].origin == "none"
     assert np.all(np.isnan(m.angle_resolution))
 
 
@@ -101,7 +106,7 @@ def test_ang_err_d_is_an_uncertainty_not_in_x_err():
     # A0541002: p + 6Li, ANG-ERR-D (digitizing) = 0.3 deg in COMMON, nothing else
     ds, n = _ds("A0541002")
     a, src = parse_angle_uncertainty(ds, n)["angle_err"]
-    assert np.all(a == 0.3) and src.source == "COMMON" and src.frame == "CM"
+    assert np.all(a == 0.3) and src.origin == "COMMON" and src.frame == "CM"
     assert src.labels == ("ANG-ERR-D",)
     # x_err keeps the rule it always had: ANG-ERR-D is not part of it; unknown is NaN
     assert np.all(np.isnan(parse_angle(ds)[1]))
@@ -113,7 +118,7 @@ def test_ang_err_d_per_cent_of_the_angle():
     a, src = parse_angle_uncertainty(ds, n)["angle_err"]
     pct = _raw(ds, "ANG-ERR-D")
     assert np.allclose(a, parse_angle(ds)[0] * pct / 100)
-    assert src.source == "COMMON"
+    assert src.origin == "COMMON"
 
 
 def test_ang_err_and_ang_err_d_in_quadrature():
@@ -122,7 +127,7 @@ def test_ang_err_and_ang_err_d_in_quadrature():
     a, src = parse_angle_uncertainty(ds, n)["angle_err"]
     err, dig = _raw(ds, "ANG-ERR"), _raw(ds, "ANG-ERR-D")
     assert np.allclose(a, np.sqrt(err**2 + dig**2))
-    assert src.source == "column+COMMON" and set(src.labels) == {"ANG-ERR", "ANG-ERR-D"}
+    assert src.origin == "column+COMMON" and set(src.labels) == {"ANG-ERR", "ANG-ERR-D"}
     assert np.array_equal(parse_angle(ds)[1], err)  # x_err: ANG-ERR only
 
 
@@ -130,8 +135,11 @@ def test_ang_rsl_unspecified_common001():
     # 10633002: n + natMg, ANG-RSL = 5 deg in the 001 COMMON: width not defined
     (m,) = _angular("10633002")
     assert np.all(m.angle_resolution == 5.0)
-    assert m.angle_resolution_convention == "unspecified"
-    assert m.angle_resolution_source == "COMMON" and m.angle_resolution_frame == "CM"
+    assert m.uncertainty_sources["angle_resolution"].convention == "unspecified"
+    assert (
+        m.uncertainty_sources["angle_resolution"].origin == "COMMON"
+        and m.uncertainty_sources["angle_resolution"].frame == "CM"
+    )
     assert np.all(m.x_err == 2.5)  # as before: half of it
     assert np.all(np.isnan(m.angle_err))
 
@@ -144,7 +152,7 @@ def test_ang_rsl_column_in_arc_minutes_with_blanks():
     assert np.isnan(raw).any() and np.isfinite(raw).any()
     assert np.array_equal(np.isnan(r), np.isnan(raw))  # missing: NaN, not 0
     assert np.allclose(r[np.isfinite(r)], raw[np.isfinite(raw)] / 60)
-    assert src.source == "column" and src.units == "degrees"
+    assert src.origin == "column" and src.units == "degrees"
 
 
 def test_ang_rsl_per_cent_common():
@@ -152,7 +160,7 @@ def test_ang_rsl_per_cent_common():
     ds, n = _ds("11503002")
     r, src = parse_angle_uncertainty(ds, n)["angle_resolution"]
     assert np.allclose(r, parse_angle(ds)[0] * _raw(ds, "ANG-RSL") / 100)
-    assert src.source == "COMMON" and src.convention == "unspecified"
+    assert src.origin == "COMMON" and src.convention == "unspecified"
 
 
 def test_ang_rsl_fw_column():
@@ -160,8 +168,8 @@ def test_ang_rsl_fw_column():
     ms = _angular("21800002")
     assert len(ms) > 1
     for m in ms:
-        assert m.angle_resolution_convention == "FW"
-        assert m.angle_resolution_source == "column"
+        assert m.uncertainty_sources["angle_resolution"].convention == "FW"
+        assert m.uncertainty_sources["angle_resolution"].origin == "column"
         assert np.all(m.angle_resolution > 0)
         assert np.allclose(m.x_err, m.angle_resolution / 2)
 
@@ -177,7 +185,7 @@ def test_ang_rsl_hw_and_cosine_digitizing_error_lab():
     mu = _raw(ds, "COS")
     dmu = _raw(ds, "COS-ERR-D")
     assert np.allclose(a, np.degrees(dmu / np.sqrt(1 - mu**2)))
-    assert asrc.labels == ("COS-ERR-D",) and asrc.source == "COMMON"
+    assert asrc.labels == ("COS-ERR-D",) and asrc.origin == "COMMON"
 
 
 def test_cosine_error_x_err_is_an_angle():
@@ -188,7 +196,7 @@ def test_cosine_error_x_err_is_an_angle():
     expected = np.degrees(dmu / np.sqrt(1 - mu**2))
     assert np.allclose(parse_angle(ds)[1], expected)
     a, src = parse_angle_uncertainty(ds, n)["angle_err"]
-    assert np.allclose(a, expected) and src.frame == "CM" and src.source == "column"
+    assert np.allclose(a, expected) and src.frame == "CM" and src.origin == "column"
     assert np.all(parse_angle(ds)[1] < 5)
 
 
@@ -197,15 +205,15 @@ def test_ang_rsl_hw_per_cent_common001():
     ds, n = _ds("20341003")
     r, src = parse_angle_uncertainty(ds, n)["angle_resolution"]
     assert np.allclose(r, parse_angle(ds)[0] * _raw(ds, "ANG-RSL-HW") / 100)
-    assert (src.source, src.convention, src.frame) == ("COMMON", "HW", "CM")
+    assert (src.origin, src.convention, src.frame) == ("COMMON", "HW", "CM")
 
 
-def test_no_angle_heading_is_nan_with_no_source():
+def test_no_angle_heading_is_nan_with_origin_none():
     # 10190006: n + 4He, no angle error or resolution
     (m,) = _angular("10190006")
     for f in ("angle_err", "angle_resolution"):
         assert np.all(np.isnan(getattr(m, f)))
-        assert m.uncertainty_sources[f].source == "none"
+        assert m.uncertainty_sources[f].origin == "none"
     assert np.all(np.isnan(m.x_err))  # was 0 in v1.4
 
 
@@ -222,9 +230,12 @@ def test_unknown_angle_units_raise():
 def test_en_err_and_en_rsl_common_on_an_angular_distribution():
     # 10306006: EN-ERR = 0.06 MeV and EN-RSL = 0.6 MeV in the 001 COMMON
     (m,) = _angular("10306006")
-    assert np.all(m.energy_err == 0.06) and m.energy_err_source == "COMMON"
+    assert (
+        np.all(m.energy_err == 0.06)
+        and m.uncertainty_sources["energy_err"].origin == "COMMON"
+    )
     assert np.all(m.energy_resolution == 0.6)
-    assert m.energy_resolution_convention == "unspecified"
+    assert m.uncertainty_sources["energy_resolution"].convention == "unspecified"
     assert m.uncertainty_sources["energy_err"].frame == "LAB"
     assert m.Einc_err == 0.06
 
@@ -236,8 +247,11 @@ def test_en_err_and_en_rsl_fw_columns_on_total_cross_section():
     order = np.argsort(parse_inc_energy(ds)[0], kind="stable")
     assert np.allclose(m.energy_err, _raw(ds, "EN-ERR")[order])
     assert np.allclose(m.energy_resolution, _raw(ds, "EN-RSL-FW")[order])
-    assert m.energy_resolution_convention == "FW"
-    assert m.energy_err_source == "column" and m.energy_resolution_source == "column"
+    assert m.uncertainty_sources["energy_resolution"].convention == "FW"
+    assert (
+        m.uncertainty_sources["energy_err"].origin == "column"
+        and m.uncertainty_sources["energy_resolution"].origin == "column"
+    )
     assert np.allclose(m.x_err, m.energy_err)
 
 
@@ -246,7 +260,7 @@ def test_en_rsl_hw_column():
     ds, n = _ds("10104002")
     r, src = parse_energy_uncertainty(ds, n)["energy_resolution"]
     assert np.allclose(r, _raw(ds, "EN-RSL-HW"))
-    assert (src.source, src.convention) == ("column", "HW")
+    assert (src.origin, src.convention) == ("column", "HW")
 
 
 def test_en_rsl_per_cent_of_the_energy():
@@ -262,7 +276,7 @@ def test_en_err_dig_common():
     ds, n = _ds("A0189005")
     a, src = parse_energy_uncertainty(ds, n)["energy_err"]
     assert np.allclose(a, 0.005) and src.labels == ("EN-ERR-DIG",)
-    assert src.source == "COMMON"
+    assert src.origin == "COMMON"
 
 
 def test_time_of_flight_resolution_becomes_an_energy_width():
@@ -279,14 +293,14 @@ def test_time_of_flight_resolution_becomes_an_energy_width():
     v = np.sqrt(2 * E / m) * 299792458.0
     low = E < 1
     assert low.any() and np.allclose((r / E)[low], (2 * dtau * v)[low], rtol=0.01)
-    assert src.source == "COMMON" and src.units == "MeV"
+    assert src.origin == "COMMON" and src.units == "MeV"
 
 
 def test_en_rsl_not_resonance_energy():
     # EN-RES is the resonance energy (Dictionary 24), never read as a resolution
     ds, n = _ds("10037003")
     ds.labels[ds.labels.index("EN-RSL-FW")] = "EN-RES"
-    assert parse_energy_uncertainty(ds, n)["energy_resolution"][1].source == "none"
+    assert parse_energy_uncertainty(ds, n)["energy_resolution"][1].origin == "none"
 
 
 def test_en_res_not_incident_energy_error():
@@ -305,8 +319,8 @@ def test_en_res_not_incident_energy_error():
     assert np.allclose(E, _raw(ds, "EN")) and units == "MeV"
     assert np.all(np.isnan(E_err))
     unc = parse_energy_uncertainty(ds, n)
-    assert unc["energy_err"][1].source == "none"
-    assert unc["energy_resolution"][1].source == "none"
+    assert unc["energy_err"][1].origin == "none"
+    assert unc["energy_resolution"][1].origin == "none"
     # per-nucleon path: EN-RES in MEV/A is not an error either
     i = ds.labels.index("EN")
     j = ds.labels.index("EN-RES")
@@ -322,10 +336,30 @@ def test_unknown_energy_units_raise():
         parse_energy_uncertainty(ds, n)
 
 
-def test_source_without_common_count():
+def test_origin_without_common_count():
     # parsed without the number of COMMON columns, the origin is not claimed
     ds, _ = _ds("10306006")
-    assert parse_angle_uncertainty(ds)["angle_err"][1].source == "data set"
+    assert parse_angle_uncertainty(ds)["angle_err"][1].origin == "data set"
+
+
+def test_uncertainty_source_dict_round_trip():
+    # exact, including the fields that are None
+    for s in (
+        NO_SOURCE,
+        UncertaintySource("COMMON", ("ANG-ERR",), "CM", None, "degrees"),
+        UncertaintySource("column", ("EN-RSL-FW",), "LAB", "FW", "MeV"),
+    ):
+        d = s.to_dict()
+        assert set(d) == {"origin", "labels", "frame", "convention", "units"}
+        assert isinstance(d["labels"], list)
+        assert UncertaintySource.from_dict(d) == s
+    assert NO_SOURCE.to_dict() == {
+        "origin": "none",
+        "labels": [],
+        "frame": None,
+        "convention": None,
+        "units": None,
+    }
 
 
 # ---- through ExforEntry, sorting and the round trip ---------------------------------
@@ -344,9 +378,9 @@ def _natti():
 def test_exfor_entry_sets_sources():
     e = _natti()
     (m,) = [m for m in e.measurements if m.subentry == "40042014"]
-    assert m.angle_resolution_source == "COMMON"
-    assert m.energy_resolution_source == "COMMON"
-    assert m.energy_resolution_convention == "HW"
+    assert m.uncertainty_sources["angle_resolution"].origin == "COMMON"
+    assert m.uncertainty_sources["energy_resolution"].origin == "COMMON"
+    assert m.uncertainty_sources["energy_resolution"].convention == "HW"
     assert np.all(np.diff(m.x) >= 0)
     assert len(m.angle_err) == len(m.x)
 
@@ -372,7 +406,7 @@ def test_angular_round_trip(subentry):
     assert r.uncertainty_sources == m.uncertainty_sources
     assert np.isnan(r.Einc_err) == np.isnan(m.Einc_err)
     row = df.iloc[0]
-    if all(s.source == "none" for s in m.uncertainty_sources.values()):
+    if all(s.origin == "none" for s in m.uncertainty_sources.values()):
         assert "uncertainty_sources" not in df.columns
         assert not set(POINT_UNCERTAINTY_FIELDS) & set(row["data"])
 

@@ -1,6 +1,6 @@
 import warnings
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import reduce
 
 import numpy as np
@@ -828,43 +828,31 @@ POINT_UNCERTAINTY_FIELDS = (
 class UncertaintySource:
     r"""Where a per-point uncertainty or resolution came from.
 
-    source: ``"column"`` (a DATA column), ``"COMMON"`` (a COMMON value, the same for
+    origin: ``"column"`` (a DATA column), ``"COMMON"`` (a COMMON value, the same for
         every point), ``"column+COMMON"`` (both), ``"data set"`` (read from the data
         set, but whether from COMMON or DATA is not known: the parse was not given the
         number of COMMON columns), or ``"none"`` (no such heading: the values are NaN).
     labels: the EXFOR headings read, in column order.
     frame: ``"LAB"`` or ``"CM"`` for an angle (the frame of the ANG or ANG-CM column it
-        belongs to); ``"LAB"`` for the incident energy; None when there is no source.
+        belongs to); ``"LAB"`` for the incident energy; None when there is no such heading.
     convention: for a resolution, the width as the heading defines it: ``"FW"`` (full
         width), ``"HW"`` (half width) or ``"unspecified"`` (ANG-RSL, EN-RSL); None for
         an uncertainty.
     units: units of the values (``"degrees"``, ``"MeV"``, ``"MEV/A"``).
     """
 
-    source: str = "none"
+    origin: str = "none"
     labels: tuple = ()
     frame: str = None
     convention: str = None
     units: str = None
 
     def to_dict(self):
-        return {
-            "source": self.source,
-            "labels": list(self.labels),
-            "frame": self.frame,
-            "convention": self.convention,
-            "units": self.units,
-        }
+        return {**asdict(self), "labels": list(self.labels)}
 
     @classmethod
     def from_dict(cls, d):
-        return cls(
-            source=d.get("source", "none"),
-            labels=tuple(d.get("labels") or ()),
-            frame=d.get("frame"),
-            convention=d.get("convention"),
-            units=d.get("units"),
-        )
+        return cls(**{**d, "labels": tuple(d.get("labels") or ())})
 
 
 NO_SOURCE = UncertaintySource()
@@ -891,7 +879,7 @@ def count_common_columns(entry_data, subentry, pointer=None):
     return n
 
 
-def _source(columns, n_common_columns):
+def _origin(columns, n_common_columns):
     """'column' / 'COMMON' / 'column+COMMON' / 'data set' for the column indices used."""
     if not columns:
         return "none"
@@ -1026,7 +1014,7 @@ def parse_angle_uncertainty(data_set, n_common_columns=None):
 
     The frame is that of the angle column (ANG / COS: LAB; ANG-CM / COS-CM: CM). Units
     ADEG and RAD (and PER-CENT of the angle) are converted; other units raise a
-    ValueError. ``n_common_columns`` (count_common_columns) lets the source say COMMON
+    ValueError. ``n_common_columns`` (count_common_columns) lets the origin say COMMON
     or column.
     """
     n = data_set.numrows()
@@ -1050,7 +1038,7 @@ def parse_angle_uncertainty(data_set, n_common_columns=None):
         out["angle_err"] = (
             _quadrature([deg for _, _, _, deg in err_cols]),
             UncertaintySource(
-                source=_source([c[0] for c in err_cols], n_common_columns),
+                origin=_origin([c[0] for c in err_cols], n_common_columns),
                 labels=tuple(data_set.labels[c[0]] for c in err_cols),
                 frame=frames.pop(),
                 units="degrees",
@@ -1067,7 +1055,7 @@ def parse_angle_uncertainty(data_set, n_common_columns=None):
         out["angle_resolution"] = (
             deg,
             UncertaintySource(
-                source=_source([i], n_common_columns),
+                origin=_origin([i], n_common_columns),
                 labels=(data_set.labels[i],),
                 frame=f,
                 convention=ANGLE_RESOLUTION_HEADINGS[base],
@@ -1155,7 +1143,7 @@ def parse_energy_uncertainty(data_set, n_common_columns=None):
     mass number (parse_beam) between total and per-nucleon energies; a time-of-flight
     resolution (NSEC/M, MICROSEC/M, MSEC/M: time per metre of flight path) becomes the
     energy width at each point's energy (relativistic, for the beam's mass); other units
-    raise a ValueError. ``n_common_columns`` (count_common_columns) lets the source say COMMON
+    raise a ValueError. ``n_common_columns`` (count_common_columns) lets the origin say COMMON
     or column.
     """
     n = data_set.numrows()
@@ -1182,7 +1170,7 @@ def parse_energy_uncertainty(data_set, n_common_columns=None):
                 ]
             ),
             UncertaintySource(
-                source=_source([i for i, _, _ in err_cols], n_common_columns),
+                origin=_origin([i for i, _, _ in err_cols], n_common_columns),
                 labels=tuple(data_set.labels[i] for i, _, _ in err_cols),
                 frame="LAB",
                 units=units_out,
@@ -1198,7 +1186,7 @@ def parse_energy_uncertainty(data_set, n_common_columns=None):
         out["energy_resolution"] = (
             _energy_column(data_set, i, base, value, units_out),
             UncertaintySource(
-                source=_source([i], n_common_columns),
+                origin=_origin([i], n_common_columns),
                 labels=(data_set.labels[i],),
                 frame="LAB",
                 convention=ENERGY_RESOLUTION_HEADINGS[base],
