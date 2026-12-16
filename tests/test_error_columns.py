@@ -28,8 +28,8 @@ def _data_set(entry, subentry):
 def _raw_column(data_set, label):
     i = data_set.labels.index(label)
     return np.array(
-        [0.0 if r[i] is None else r[i] for r in data_set.data]
-    )  # blank: 0, as parsed
+        [np.nan if r[i] is None else r[i] for r in data_set.data]
+    )  # blank: NaN (unknown), as parsed
 
 
 def _klug(**parsing_kwargs):
@@ -52,12 +52,16 @@ def test_error_labels_match_their_columns():
     mb_sr = 1e-3  # MB/SR in barns/ster
     assert list(m.other_fields) == ["ERR-2", "ERR-3", "ERR-T", "ERR-S", "ERR-1"]
     for label in ("ERR-T", "ERR-1"):  # absolute columns: read as given
-        assert np.allclose(m.other_fields[label], _raw_column(ds, label)[order] * mb_sr)
+        assert np.allclose(
+            m.other_fields[label], _raw_column(ds, label)[order] * mb_sr, equal_nan=True
+        )
     for label in ("ERR-2", "ERR-3", "ERR-S"):  # per-cent of the value
         assert np.allclose(
-            m.other_fields[label], _raw_column(ds, label)[order] / 100 * m.y
+            m.other_fields[label],
+            _raw_column(ds, label)[order] / 100 * m.y,
+            equal_nan=True,
         )
-    assert np.allclose(m.statistical_err, m.other_fields["ERR-T"])
+    assert np.allclose(m.statistical_err, m.other_fields["ERR-T"], equal_nan=True)
 
 
 def test_no_error_column_parses():
