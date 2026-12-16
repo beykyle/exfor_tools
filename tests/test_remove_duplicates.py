@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from exfor_tools import ExforEntry
-from exfor_tools.curate import duplicate_reason, remove_duplicates
+from exfor_tools.curate import duplicate_reason, remove_duplicates, rutherford
 from exfor_tools.reaction import Reaction
 
 KW = dict(elastic_only=True, filter_kwargs={"filter_lab_angle": False})
@@ -92,3 +92,33 @@ def _entry_with(measurements):
     e = _Entry()
     e.measurements = list(measurements)
     return e
+
+
+def test_two_point_duplicate_found_through_the_rutherford_cross_section():
+    # D0572 (p + 2H): D0572002 (absolute) and D0572003 (ratio) give the same two
+    # laboratory angles at 8 energies; absolute / ratio is the Rutherford cross
+    # section (lab frame, with the solid-angle Jacobian), so they are duplicates
+    rx = Reaction(target=(2, 1), projectile=(1, 1), process="EL")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pp = ExforEntry("D0572", rx, "dXS/dA", **KW)
+        ppr = ExforEntry("D0572", rx, "dXS/dRuth", **KW)
+    assert len(pp.measurements) == 8 and all(m.rows == 2 for m in pp.measurements)
+    for m, r in zip(pp.measurements, ppr.measurements):
+        assert "is the Rutherford cross section" in duplicate_reason(m, r, rx)
+        # without the reaction, two points are too few to compare shapes
+        assert duplicate_reason(m, r) is None
+    removed = []
+    with pytest.warns(UserWarning, match="removed 8 of 8"):
+        _, entries_pp = remove_duplicates(
+            2, 1, {"D0572": ppr}, {"D0572": pp}, removed=removed
+        )
+    assert "D0572" not in entries_pp and len(removed) == 8
+
+
+def test_rutherford_cm_value():
+    # p + 208Pb at 10 MeV lab, 90 deg CM: (Z1 Z2 e^2 / 4 E_cm)^2 / sin^4(45 deg)
+    E_cm = 10 * 208 / 209
+    a = 82 * 1.439964 / (4 * E_cm)
+    expected = 0.01 * a**2 / np.sin(np.radians(45)) ** 4
+    assert np.isclose(rutherford([90.0], "CM", 10.0, (1, 1), (208, 82))[0], expected)

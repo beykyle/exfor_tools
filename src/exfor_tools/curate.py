@@ -302,22 +302,75 @@ class MultiQuantityReactionData:
 DUPLICATE_ANGLE_TOL = 0.05
 #: share of an absolute set's angles that must be in the ratio set for a duplicate
 DUPLICATE_MIN_OVERLAP = 0.8
-#: largest relative spread of (absolute / ratio) * sin^4(theta / 2) for a duplicate
+#: largest relative difference between absolute / ratio and the Rutherford cross
+#: section, or the largest relative spread of (absolute / ratio) * sin^4(theta / 2)
 DUPLICATE_VALUE_RTOL = 0.05
-#: matched angles needed to compare values (sets from different subentries)
+#: matched angles needed to compare values by the shape alone
 DUPLICATE_MIN_MATCHED = 3
+_E2 = 1.439964  # e^2 in MeV fm
+_AMU = 931.494  # MeV
 
 
-def duplicate_reason(absolute, ratio):
+def _mass(nucleus):
+    A, Z = nucleus
+    if A > 0:
+        return A * _AMU
+    import periodictable
+
+    return float(periodictable.elements[Z].mass) * _AMU
+
+
+def rutherford(theta_deg, frame, E_lab, beam, other):
+    r"""The Rutherford cross section (barns / sr) at the angles ``theta_deg`` of the frame
+    ``frame`` ("CM" or "LAB"), for a beam ``beam`` (A, Z) of laboratory kinetic energy
+    ``E_lab`` (MeV) on ``other`` (A, Z); non-relativistic. None where it cannot be told
+    (a laboratory angle with the beam heavier than the target)."""
+    mb, mt = _mass(beam), _mass(other)
+    E_cm = E_lab * mt / (mb + mt)
+    theta = np.radians(np.asarray(theta_deg, dtype=float))
+    jac = 1.0
+    if frame == "LAB":
+        r = mb / mt
+        if r >= 1:
+            return None
+        theta_cm = theta + np.arcsin(r * np.sin(theta))
+        jac = (1 + r**2 + 2 * r * np.cos(theta_cm)) ** 1.5 / np.abs(
+            1 + r * np.cos(theta_cm)
+        )
+        theta = theta_cm
+    a = beam[1] * other[1] * _E2 / (4 * E_cm)  # fm
+    return 0.01 * a**2 / np.sin(theta / 2) ** 4 * jac
+
+
+def _rutherford_of(m, reaction):
+    """The Rutherford cross section at the angles of an AngularDistribution m, or None."""
+    if reaction is None or m.y_units != "barns/ster":
+        return None
+    frame = "CM" if str(m.x_units).startswith("CM") else "LAB"
+    target, projectile = tuple(reaction.target), tuple(reaction.projectile)
+    beam = tuple(m.beam) if getattr(m, "beam", None) else projectile
+    other = target if beam == projectile else projectile
+    if not beam[1] or not other[1]:
+        return None
+    E_lab = m.Einc * (beam[0] if m.Einc_units == "MEV/A" else 1)
+    try:
+        return rutherford(m.x, frame, E_lab, beam, other)
+    except Exception:
+        return None
+
+
+def duplicate_reason(absolute, ratio, reaction=None):
     r"""Why the absolute angular distribution ``absolute`` (dXS/dA) duplicates the ratio
     to Rutherford ``ratio`` (dXS/dRuth) of the same entry, or None if it does not.
 
     Both must have the same incident energy, excitation energy and angle frame, and at
     least DUPLICATE_MIN_OVERLAP of the absolute set's angles must be angles of the ratio
-    set (within DUPLICATE_ANGLE_TOL). Then they are duplicates if they come from the
-    same subentry, or, from different subentries, if they share at least
-    DUPLICATE_MIN_MATCHED angles at which absolute / ratio is the Rutherford cross
-    section: proportional to 1 / sin^4(theta / 2) within DUPLICATE_VALUE_RTOL.
+    set (within DUPLICATE_ANGLE_TOL). Then they are duplicates if they come from the same
+    subentry, or if at every matched angle absolute / ratio is the Rutherford cross
+    section (for ``reaction``, an exfor_tools Reaction) within DUPLICATE_VALUE_RTOL, or,
+    with at least DUPLICATE_MIN_MATCHED matched angles, if absolute / ratio has the
+    shape of the Rutherford cross section (1 / sin^4(theta / 2), e.g. a ratio to
+    Rutherford normalised otherwise) within DUPLICATE_VALUE_RTOL.
     """
     if not np.isclose(absolute.Einc, ratio.Einc, rtol=1e-6, atol=1e-9):
         return None
@@ -339,19 +392,25 @@ def duplicate_reason(absolute, ratio):
         return None
     if absolute.subentry == ratio.subentry:
         return f"same subentry, energy and angles as dXS/dRuth {ratio.subentry}"
-    if matched.sum() < DUPLICATE_MIN_MATCHED:
-        return None
-    theta = np.radians(absolute.x[matched])
     with np.errstate(divide="ignore", invalid="ignore"):
-        c = absolute.y[matched] / ratio.y[j[matched]] * np.sin(theta / 2) ** 4
+        q = absolute.y[matched] / ratio.y[j[matched]]
+        sr = _rutherford_of(absolute, reaction)
+        if sr is not None:
+            dev = q / sr[matched] - 1
+            if np.all(np.isfinite(dev)) and np.max(np.abs(dev)) <= DUPLICATE_VALUE_RTOL:
+                return (
+                    f"same energy and angles as dXS/dRuth {ratio.subentry}; absolute / ratio"
+                    " is the Rutherford cross section"
+                )
+        c = q * np.sin(np.radians(absolute.x[matched]) / 2) ** 4
     c = c[np.isfinite(c) & (c > 0)]
     if len(c) < DUPLICATE_MIN_MATCHED:
         return None
     if np.max(np.abs(c / np.median(c) - 1)) > DUPLICATE_VALUE_RTOL:
         return None
     return (
-        f"same energy and angles as dXS/dRuth {ratio.subentry}, values in the ratio of"
-        " the Rutherford cross section"
+        f"same energy and angles as dXS/dRuth {ratio.subentry}; absolute / ratio has"
+        " the shape of the Rutherford cross section"
     )
 
 
@@ -376,8 +435,9 @@ def remove_duplicates(A, Z, entries_ppr, entries_pp, vocal=False, removed=None):
         keep = []
         n_removed = 0
         for m in v.measurements:
+            reason = None
             for r in vr.measurements:
-                reason = duplicate_reason(m, r)
+                reason = duplicate_reason(m, r, getattr(v, "reaction", None))
                 if reason is not None:
                     break
             if reason is None:
