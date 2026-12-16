@@ -16,7 +16,7 @@ from . import reaction as rxn
 from .bibtex import bibtex_article_from_x4bibmetadata
 from .db import __EXFOR_DB__
 from .distribution import AngularDistribution, Distribution, EnergyDistribution
-from .parsing import quantity_matches, quantity_symbols
+from .parsing import count_common_columns, quantity_matches, quantity_symbols
 
 
 def attempt_parse_subentry(MeasurementClass, *args, entry_data=None, **kwargs):
@@ -255,6 +255,9 @@ class ExforEntry:
                     elastic_only=elastic_only,
                     vocal=vocal,
                     entry_data=entry_data,
+                    n_common_columns=count_common_columns(
+                        entry_data, key[1], key[2] if len(key) > 2 else None
+                    ),
                 )
                 for m in measurements:
                     self.measurements.append(m)

@@ -4,12 +4,16 @@ import numpy as np
 import pandas as pd
 
 from .parsing import (
+    NO_SOURCE,
+    POINT_UNCERTAINTY_FIELDS,
+    UncertaintySource,
     parse_angular_distribution,
     parse_energy_distribution,
     parse_ex_energy,
     parse_flag,
     parse_beam,
     parse_inc_energy,
+    parse_point_uncertainties,
     parse_value_frame,
     unit_symbols,
 )
@@ -50,6 +54,27 @@ class Distribution:
             the data set has no FLAG column (parsing.parse_flag).
         flag_notes (dict): the meaning of each flag value, from the BIB keyword FLAG
             (exfor_entry.extract_flag_notes).
+        angle_err (np.ndarray): uncertainty of the angle of each point, in degrees (ANG-ERR,
+            ANG-ERR-D; parsing.parse_angle_uncertainty); NaN where not given.
+        angle_resolution (np.ndarray): angular resolution of each point, in degrees, as
+            given (ANG-RSL, ANG-RSL-FW, ANG-RSL-HW); NaN where not given.
+        energy_err (np.ndarray): uncertainty of the incident energy of each point (EN-ERR,
+            EN-ERR-DIG; parsing.parse_energy_uncertainty), in the units of the incident
+            energy; NaN where not given.
+        energy_resolution (np.ndarray): incident-energy resolution of each point, as given
+            (EN-RSL, EN-RSL-FW, EN-RSL-HW); NaN where not given.
+        uncertainty_sources (dict): for each of these four fields, a
+            parsing.UncertaintySource: source (column, COMMON, none), headings, frame,
+            width convention (resolutions), units. Shortcuts: angle_err_source,
+            angle_err_frame, angle_resolution_source, angle_resolution_frame,
+            angle_resolution_convention, energy_err_source, energy_resolution_source,
+            energy_resolution_convention.
+        x_err (np.ndarray): the error of x as exfor_tools has always read it, kept for
+            compatibility; NaN where none is given. For angles (parsing.angle_x_err):
+            ANG-ERR (or COS-ERR), else the half width of the resolution (ANG-RSL-HW,
+            half of ANG-RSL-FW / ANG-RSL); not ANG-ERR-D. For energies (x4i3's
+            condensed column): EN-ERR, else half of EN-RSL / EN-RSL-FW, else
+            EN-RSL-HW, else the half range of EN-MIN / EN-MAX.
     """
 
     def __init__(
@@ -67,6 +92,8 @@ class Distribution:
         other_fields: dict = {},
         xbounds=(-np.inf, np.inf),
         flag=None,
+        point_uncertainty=None,
+        uncertainty_sources=None,
     ):
         """
         Initializes the Distribution class with given parameters.
@@ -99,6 +126,11 @@ class Distribution:
             flag: np.ndarray, optional
                 The EXFOR FLAG of each point, in the order of the points (like
                 statistical_err); None if the data set has no FLAG column.
+            point_uncertainty: dict, optional
+                {field: array} for fields of parsing.POINT_UNCERTAINTY_FIELDS, in the
+                order of the points; a missing field is NaN (not given).
+            uncertainty_sources: dict, optional
+                {field: parsing.UncertaintySource}; a missing field has no source.
         """
         self.subentry = subentry
         self.quantity = quantity
@@ -131,6 +163,47 @@ class Distribution:
         self.flag = None if flag is None else np.asarray(flag)[sort_by_x]
         self.flag_notes = {}
         self.beam = None
+        point_uncertainty = point_uncertainty or {}
+        for field in POINT_UNCERTAINTY_FIELDS:
+            a = point_uncertainty.get(field)
+            a = (
+                np.full(len(x), np.nan)
+                if a is None
+                else np.asarray(a, dtype=np.float64)
+            )
+            setattr(self, field, a[sort_by_x])
+        sources = uncertainty_sources or {}
+        self.uncertainty_sources = {
+            field: sources.get(field, NO_SOURCE) for field in POINT_UNCERTAINTY_FIELDS
+        }
+
+    # shortcuts to uncertainty_sources
+    angle_err_source = property(
+        lambda self: self.uncertainty_sources["angle_err"].source
+    )
+    angle_err_frame = property(lambda self: self.uncertainty_sources["angle_err"].frame)
+    angle_resolution_source = property(
+        lambda self: self.uncertainty_sources["angle_resolution"].source
+    )
+    angle_resolution_frame = property(
+        lambda self: self.uncertainty_sources["angle_resolution"].frame
+    )
+    angle_resolution_convention = property(
+        lambda self: self.uncertainty_sources["angle_resolution"].convention
+    )
+    energy_err_source = property(
+        lambda self: self.uncertainty_sources["energy_err"].source
+    )
+    energy_resolution_source = property(
+        lambda self: self.uncertainty_sources["energy_resolution"].source
+    )
+    energy_resolution_convention = property(
+        lambda self: self.uncertainty_sources["energy_resolution"].convention
+    )
+
+    def point_uncertainty(self):
+        """{field: array} of the per-point uncertainty fields."""
+        return {f: getattr(self, f) for f in POINT_UNCERTAINTY_FIELDS}
 
     @classmethod
     def parse_errs_and_init(
@@ -151,6 +224,8 @@ class Distribution:
         systematic_err_treatment="independent",
         statistical_err_preference=None,
         flag=None,
+        point_uncertainty=None,
+        uncertainty_sources=None,
     ):
         """
         Attempts to construct a Distribution object from the given parameters. Given
@@ -196,6 +271,9 @@ class Distribution:
                 set of parsing options serve subentries with different error columns.
             flag: np.ndarray, optional
                 The EXFOR FLAG of each point (parsing.parse_flag), sorted with the points.
+            point_uncertainty, uncertainty_sources: dict, optional
+                The per-point angle and energy uncertainties and their sources
+                (parsing.parse_point_uncertainties), sorted with the points.
 
         Returns:
         ----------
@@ -263,6 +341,11 @@ class Distribution:
             other_fields={label: field for label, field in zip(y_err_labels, y_errs)},
             xbounds=xbounds,
             flag=None if flag is None else flag[sort_by_x],
+            point_uncertainty={
+                k: np.asarray(v)[sort_by_x]
+                for k, v in (point_uncertainty or {}).items()
+            },
+            uncertainty_sources=uncertainty_sources,
         )
 
     @staticmethod
@@ -294,23 +377,39 @@ class Distribution:
                 if candidate == label:
                     statistical_err.append(y_errs[index])
 
+        missing = [l for l in statistical_err_labels if l not in y_err_labels]
+        if missing and y_err_labels:
+            warnings.warn(
+                f"Subentry {subentry}: statistical error columns {missing} not among its"
+                f" error columns {y_err_labels}"
+            )
         if statistical_err == []:
-            statistical_err = [np.zeros((rows))]
-        statistical_err = np.array(statistical_err)
+            # no statistical error column: unknown (NaN), not zero
+            statistical_err = [np.full(rows, np.nan)]
+        statistical_err = np.array(statistical_err, dtype=np.float64)
+        # Blank cells are NaN. Columns that complement each other (e.g. two DATA-ERR
+        # columns, each blank where the other is given) combine over the given cells; a
+        # point where none is given stays NaN.
+        given = np.isfinite(statistical_err)
+        none_given = ~given.any(axis=0)
+        filled = np.where(given, statistical_err, 0.0)
 
         if statistical_err_treatment == "independent":
-            statistical_err = np.sqrt(np.sum(statistical_err**2, axis=0))
+            statistical_err = np.sqrt(np.sum(filled**2, axis=0))
         elif statistical_err_treatment == "difference":
             statistical_err = -np.diff(statistical_err, axis=0)[0, :]
         elif statistical_err_treatment == "sum":
-            statistical_err = np.sum(statistical_err, axis=0)
+            statistical_err = np.sum(filled, axis=0)
         elif statistical_err_treatment == "average":
-            statistical_err = np.mean(np.abs(statistical_err), axis=0)
+            statistical_err = np.sum(np.abs(filled), axis=0) / np.maximum(
+                given.sum(axis=0), 1
+            )
         else:
             raise ValueError(
                 f"Unknown statistical_err_treatment option: {statistical_err_treatment}"
             )
 
+        statistical_err = np.where(none_given, np.nan, statistical_err)
         if np.any(statistical_err < 0):
             raise ValueError(
                 f"Negative statistical error found in subentry {subentry}!"
@@ -385,6 +484,39 @@ class Distribution:
         if isinstance(notes, dict):
             self.flag_notes = {float(k): v for k, v in notes.items()}
 
+    def add_point_uncertainty(self, data: dict):
+        """Write the per-point angle and energy uncertainties into a to_dataframe dict:
+        ``data["data"][field]`` (null where not given) and ``data["uncertainty_sources"]``
+        ({field: UncertaintySource.to_dict()}), for the fields that have a source only;
+        nothing if none has."""
+        sources = {}
+        for field in POINT_UNCERTAINTY_FIELDS:
+            source = self.uncertainty_sources[field]
+            if source.source == "none":
+                continue
+            a = getattr(self, field)
+            if len(a) != len(self.x):
+                raise ValueError(
+                    f"{self.subentry}: {len(a)} values of {field} for {len(self.x)} points;"
+                    " the points changed without it"
+                )
+            data["data"][field] = _nullable_list(a)
+            sources[field] = source.to_dict()
+        if sources:
+            data["uncertainty_sources"] = sources
+
+    def read_point_uncertainty(self, row):
+        """The inverse of add_point_uncertainty, for from_dataframe."""
+        sources = row.get("uncertainty_sources")
+        sources = sources if isinstance(sources, dict) else {}
+        for field in POINT_UNCERTAINTY_FIELDS:
+            if field in row["data"]:
+                setattr(self, field, np.array(row["data"][field], dtype=np.float64))
+            if field in sources:
+                self.uncertainty_sources[field] = UncertaintySource.from_dict(
+                    sources[field]
+                )
+
     @classmethod
     def plot(cls):
         """
@@ -428,6 +560,8 @@ class EnergyDistribution(Distribution):
             d.systematic_offset_err,
             d.other_fields,
             flag=d.flag,
+            point_uncertainty=d.point_uncertainty(),
+            uncertainty_sources=d.uncertainty_sources,
         )
 
     @classmethod
@@ -441,11 +575,13 @@ class EnergyDistribution(Distribution):
         Ex_range=(0, np.inf),
         elastic_only=False,
         vocal=False,
+        n_common_columns=None,
     ):
         r"""
         Returns a single EnergyDistribution object for the given subentry if
         it falls within the given energy ranges, otherwise returns an
-        empty list.
+        empty list. n_common_columns (parsing.count_common_columns) lets the sources of
+        the per-point uncertainties say COMMON or column.
         """
 
         Einc = parse_inc_energy(data_set)[0]
@@ -471,6 +607,7 @@ class EnergyDistribution(Distribution):
             )
         )
         Einc_units, Ex_units, xs_units = units
+        unc = _parse_point_uncertainties(subentry, data_set, n_common_columns)
 
         m = EnergyDistribution.parse_errs_and_init(
             subentry,
@@ -483,6 +620,8 @@ class EnergyDistribution(Distribution):
             [data_err[i, :] for i in range(data_err.shape[0])],
             error_columns,
             flag=parse_flag(data_set),
+            point_uncertainty={k: v[0] for k, v in unc.items()},
+            uncertainty_sources={k: v[1] for k, v in unc.items()},
             **parsing_kwargs,
         )
         m.beam = parse_beam(data_set)
@@ -572,8 +711,8 @@ class EnergyDistribution(Distribution):
             },
         }
 
-        if not np.allclose(self.x_err, 0):
-            data["data"]["x_err"] = self.x_err.tolist()
+        if np.any(np.isfinite(self.x_err)):
+            data["data"]["x_err"] = _nullable_list(self.x_err)
 
         if not np.allclose(self.systematic_norm_err, 0):
             data["data"]["systematic_normalization_error"] = float(
@@ -582,6 +721,7 @@ class EnergyDistribution(Distribution):
         if not np.allclose(self.systematic_offset_err, 0):
             data["data"]["systematic_offset_error"] = float(self.systematic_offset_err)
         self.add_flag(data)
+        self.add_point_uncertainty(data)
 
         return pd.DataFrame([data])
 
@@ -602,9 +742,9 @@ class EnergyDistribution(Distribution):
             statistical_err = np.array(row["data"]["y_err"])
 
             if "x_err" in row["data"]:
-                x_err = np.array(row["data"]["x_err"])
+                x_err = np.array(row["data"]["x_err"], dtype=np.float64)
             else:
-                x_err = np.zeros_like(x)
+                x_err = np.full(len(x), np.nan)  # not written: unknown
 
             if "systematic_normalization_error" in row["data"]:
                 systematic_norm_err = float(
@@ -637,6 +777,7 @@ class EnergyDistribution(Distribution):
                 other_fields,
             )
             m.read_flag(row)
+            m.read_point_uncertainty(row)
             measurements.append(m)
         return measurements
 
@@ -707,6 +848,8 @@ class AngularDistribution(Distribution):
             d.systematic_offset_err,
             d.other_fields,
             flag=d.flag,
+            point_uncertainty=d.point_uncertainty(),
+            uncertainty_sources=d.uncertainty_sources,
         )
 
     @classmethod
@@ -720,12 +863,15 @@ class AngularDistribution(Distribution):
         Ex_range=(0, np.inf),
         elastic_only=False,
         vocal=False,
+        n_common_columns=None,
     ):
         r"""Unrolls subentry into individual AngularDistributions for each energy.
 
         A data set without any error column of its values gets NaN statistical errors
         (see Distribution.parse_errs_and_init). An error column requested by name in
         parsing_kwargs that cannot be converted to the units of the data is an error.
+        n_common_columns (parsing.count_common_columns) lets the sources of the per-point
+        uncertainties say COMMON or column.
         """
 
         Einc = parse_inc_energy(data_set)[0]
@@ -738,7 +884,8 @@ class AngularDistribution(Distribution):
         ):
             return []
 
-        lbl_frags_to_skip = ["ANG", "EN", "E-LVL", "E-EXC"]
+        # errors of the angle (ANG-ERR, COS-ERR, ...) and energies are not data errors
+        lbl_frags_to_skip = ["ANG", "COS", "EN", "E-LVL", "E-EXC"]
         err_labels = [
             label
             for label in data_set.labels
@@ -764,6 +911,7 @@ class AngularDistribution(Distribution):
                 " converted to the units of the data"
             )
 
+        unc = _parse_point_uncertainties(subentry, data_set, n_common_columns)
         measurements = sort_subentry_data_by_energy(
             subentry,
             data,
@@ -776,6 +924,8 @@ class AngularDistribution(Distribution):
             quantity,
             parsing_kwargs,
             flag=parse_flag(data_set),
+            point_uncertainty={k: v[0] for k, v in unc.items()},
+            uncertainty_sources={k: v[1] for k, v in unc.items()},
         )
         y_frame, y_label = parse_value_frame(data_set)
         beam = parse_beam(data_set)
@@ -890,7 +1040,7 @@ class AngularDistribution(Distribution):
                 (k for k, v in data_types_json.items() if v == self.quantity), "unknown"
             ),
             "energy": float(self.Einc),
-            "energy_err": float(self.Einc_err),
+            "energy_err": _nullable(self.Einc_err),
             "energy_units": self.Einc_units,
             "EXFORAccessionNumber": self.subentry,
             "source": citation,
@@ -905,11 +1055,11 @@ class AngularDistribution(Distribution):
 
         if self.Ex != 0 or self.Ex_err != 0:
             data["ex_energy"] = float(self.Ex)
-            data["ex_energy_err"] = float(self.Ex_err)
+            data["ex_energy_err"] = _nullable(self.Ex_err)
             data["ex_energy_units"] = self.Ex_units
 
-        if not np.allclose(self.x_err, 0):
-            data["data"]["x_err"] = self.x_err.tolist()
+        if np.any(np.isfinite(self.x_err)):
+            data["data"]["x_err"] = _nullable_list(self.x_err)
 
         if not np.allclose(self.systematic_norm_err, 0):
             data["data"]["systematic_normalization_error"] = float(
@@ -918,6 +1068,7 @@ class AngularDistribution(Distribution):
         if not np.allclose(self.systematic_offset_err, 0):
             data["data"]["systematic_offset_error"] = float(self.systematic_offset_err)
         self.add_flag(data)
+        self.add_point_uncertainty(data)
 
         return pd.DataFrame([data])
 
@@ -931,7 +1082,7 @@ class AngularDistribution(Distribution):
             x_units = row["x_units"]
             y_units = row["y_units"]
             energy = float(row["energy"])
-            energy_err = float(row["energy_err"])
+            energy_err = _float_or_nan(row["energy_err"])
             energy_units = row["energy_units"]
 
             x = np.array(row["data"]["x"])
@@ -939,9 +1090,9 @@ class AngularDistribution(Distribution):
             statistical_err = np.array(row["data"]["y_err"])
 
             if "x_err" in row["data"]:
-                x_err = np.array(row["data"]["x_err"])
+                x_err = np.array(row["data"]["x_err"], dtype=np.float64)
             else:
-                x_err = np.zeros_like(x)
+                x_err = np.full(len(x), np.nan)  # not written: unknown
 
             if "systematic_normalization_error" in row["data"]:
                 systematic_norm_err = float(
@@ -961,7 +1112,7 @@ class AngularDistribution(Distribution):
                 and "ex_energy_units" in row
             ):
                 Ex = float(row["ex_energy"])
-                Ex_err = float(row["ex_energy_err"])
+                Ex_err = _float_or_nan(row["ex_energy_err"])
                 Ex_units = row["ex_energy_units"]
             else:
                 Ex = 0.0
@@ -993,9 +1144,31 @@ class AngularDistribution(Distribution):
                 other_fields,
             )
             m.read_flag(row)
+            m.read_point_uncertainty(row)
             measurements.append(m)
 
         return measurements
+
+
+def _nullable(v):
+    """A float for to_dataframe, None (JSON null) for NaN: unknown."""
+    v = float(v)
+    return v if np.isfinite(v) else None
+
+
+def _nullable_list(a):
+    return [_nullable(v) for v in np.asarray(a, dtype=np.float64)]
+
+
+def _float_or_nan(v):
+    return np.nan if v is None or (isinstance(v, float) and np.isnan(v)) else float(v)
+
+
+def _parse_point_uncertainties(subentry, data_set, n_common_columns):
+    try:
+        return parse_point_uncertainties(data_set, n_common_columns)
+    except Exception as e:
+        raise type(e)(f"Error while parsing {subentry}: {e}") from e
 
 
 def extract_syserr_labels(
@@ -1086,10 +1259,17 @@ def sort_subentry_data_by_energy(
     quantity,
     parsing_kwargs,
     flag=None,
+    point_uncertainty=None,
+    uncertainty_sources=None,
 ):
-    # the optional per-point FLAG follows every selection of the points
+    # the optional per-point FLAG and uncertainties follow every selection of the points
     def take(a, mask):
         return None if a is None else a[mask]
+
+    def take_all(d, mask):
+        return {k: v[mask] for k, v in d.items()}
+
+    point_uncertainty = point_uncertainty or {}
 
     angle_units, Einc_units, Ex_units, xs_units = units
     Einc_mask = np.logical_and(
@@ -1099,6 +1279,7 @@ def sort_subentry_data_by_energy(
     data = data[:, Einc_mask]
     data_err = data_err[:, Einc_mask]
     flag = take(flag, Einc_mask)
+    point_uncertainty = take_all(point_uncertainty, Einc_mask)
 
     if not elastic_only:
         Ex_mask = np.logical_and(
@@ -1108,6 +1289,7 @@ def sort_subentry_data_by_energy(
         data = data[:, Ex_mask]
         data_err = data_err[:, Ex_mask]
         flag = take(flag, Ex_mask)
+        point_uncertainty = take_all(point_uncertainty, Ex_mask)
     # AngularDistribution objects sorted by incident energy,
     # then excitation energy or just incident enrgy if
     # elastic_only is True
@@ -1140,6 +1322,8 @@ def sort_subentry_data_by_energy(
                     [data_err[i, mask] for i in range(data_err.shape[0])],
                     error_columns,
                     flag=take(flag, mask),
+                    point_uncertainty=take_all(point_uncertainty, mask),
+                    uncertainty_sources=uncertainty_sources,
                     **parsing_kwargs,
                 )
             )
@@ -1147,6 +1331,7 @@ def sort_subentry_data_by_energy(
             subset = data[2:, mask]
             subset_err = data_err[:, mask]
             subset_flag = take(flag, mask)
+            subset_unc = take_all(point_uncertainty, mask)
 
             # find set of unique residual excitation energies
             unique_Ex = np.unique(subset[0, :])
@@ -1173,6 +1358,8 @@ def sort_subentry_data_by_energy(
                         [subset_err[i, mask] for i in range(data_err.shape[0])],
                         error_columns,
                         flag=take(subset_flag, mask),
+                        point_uncertainty=take_all(subset_unc, mask),
+                        uncertainty_sources=uncertainty_sources,
                         **parsing_kwargs,
                     )
                 )
